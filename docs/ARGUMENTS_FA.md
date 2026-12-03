@@ -4,7 +4,7 @@
 
 ## ۱. آرگومان‌های `paper_v10.py`
 
-اولویت مقدارها: **آرگومان خط فرمان > مقدار دیتاست در `configs/budgets.json` > مقدار `default` پروفایل**.
+در مطالعهٔ تازه، خط فرمان بر بودجهٔ پروتکل، دیتاست و پروفایل اولویت دارد. در ادامه، بودجهٔ مؤثر از recipe خوانده می‌شود.
 اولین اجرا در هر `--output` فایل `V10_RECIPE.json` را می‌سازد؛ اجراهای بعدی همان تنظیمات را بازمی‌خوانند و تغییر علمی را رد می‌کنند (برای تنظیم جدید، `--output` جدید بدهید).
 
 | آرگومان | پیش‌فرض | معنی |
@@ -38,15 +38,17 @@
 | `--blend-methods` | ندارد | کنترل اختیاری ترکیب دو مدل، مثل `AutoRec,Method7`؛ وزن فقط با VALIDATION و جدا گزارش می‌شود |
 | `--threads` | 4 | رشته‌های CPU |
 | `--storage` | `auto` | جای نگه‌داری داده: `resident`/`host`/`ssd` |
-| `--host-budget-mb`، `--ssd-budget-gb`، `--cache-dir` | 512، 8، `./v10_cache` | بودجهٔ حافظه/دیسک |
+| `--host-budget-mb`، `--ssd-budget-gb`، `--cache-dir` | 512، 64، `./v10_cache` | بودجهٔ حافظه و دیسک |
 | `--deterministic` | خاموش | الگوریتم‌های قطعی CUDA (کندتر) |
 | `--no-plots` / `--plots` | نمودار روشن | خاموش/روشن کردن نمودارها؛ `report --plots` بعداً می‌سازد |
-| `--epoch-train-rmse` / `--no-epoch-train-rmse` | فقط مرحلهٔ `test` | RMSE روی TRAIN را هم در هر تیک ارزیابی ثبت می‌کند؛ پیش‌فرض فقط برای مدل‌های نهایی روشن است (منحنی‌های TRAIN/VAL مقاله) و جست‌وجو سریع می‌ماند |
+| `--epoch-train-rmse` / `--no-epoch-train-rmse` | `test` و `refit` | RMSE روی TRAIN را هم در هر تیک ارزیابی ثبت می‌کند |
 | `--include-temporal` | خاموش | در `all`، تقسیم زمانی MovieLens هم اجرا شود |
 | `--dry-run` | — | فقط فرمان‌ها را چاپ کن |
 | `--resume` | — | پذیرفته می‌شود؛ ادامه همیشه امن است |
 
 ## ۲. پروفایل‌ها (فایل `configs/budgets.json`)
+
+در `paper` با `aemc-paper`، برای هر دو دیتاست ML‑100K و ML‑1M، TEST و Refit روی ۲۰ split و seed مدل ۱۱ تعریف می‌شوند. در `light` برای ML‑1M، Kهای مطالعهٔ حساسیت ۱۰ و ۲۰ هستند.
 
 | کلید | light | paper (پیش‌فرض) | paper: ml-100k | paper: ml-10m | paper: bookcrossing | paper: jester |
 |---|---|---|---|---|---|---|
@@ -155,7 +157,7 @@ Method8 (همان Method10 اصلی، بدون تغییر): K=32، hidden=128، 
 | A | جست‌وجوی تک‌عاملی | عرض encoder (`hidden_dim`): 64، 128، 256، 512 · گلوگاه K: 10، 32، 50 · عمق encoder (`history_depth`): 2 · فعال‌ساز: relu، sigmoid، tanh · LayerNorm روشن/خاموش · سیگنال تاریخچه (استخراج ویژگی): residual، gated، raw · fusion/readout: geometric، coupled، residual · `collaborative_l2`: 0، 10، 100، 1000 · dropout (فقط M7): 0، 0.15، 0.3، 0.45 · lr ×0.5 و ×2 |
 | B | ترکیب حریصانه | عامل‌هایی که VAL را ≥ 0.0005 بهتر کردند، به ترتیب بیشترین بهبود، یکی‌یکی اضافه و فقط در صورت بهبود دوباره نگه داشته می‌شوند |
 | C | وزن لاس روی نتیجهٔ B | تحلیل مقیاس L_pred و L_aux و نُرم گرادیان هرکدام روی encoder مشترک (با وزن اصلی)؛ شبکهٔ ثابت β∈{0,…,0.9} با α=1−β؛ روش‌های تطبیقی: uncertainty (Kendall 2018)، GradNorm (نسبت هدف 0.1، 0.25، 1)، DWA (Liu 2019). برای M7: وزن ensemble 0…1 |
-| D | TEST یک‌باره | اصلی / +معماری / +معماری+لاس |
+| D | TEST اختیاری در `run_v10.py optimize` | اصلی / +معماری / +معماری+لاس |
 
 خروجی‌ها در `optimize/`: `OPTIMIZATION_SUMMARY.csv` (جدول قبل/بعد: RMSE، MAE، تعداد پارامتر)، `ARCHITECTURE_FACTOR_EFFECTS.csv`، `LOSS_SCALE_ANALYSIS.csv`، `OPTIMIZE_TRIALS.csv` (همهٔ آزمایش‌ها)، `OPTIMIZED_CONFIGS.json` و نمودارهای `architecture_effects_*`، `loss_weighting_*`، `loss_scale_*`.
 

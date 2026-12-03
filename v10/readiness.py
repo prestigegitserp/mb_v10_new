@@ -12,6 +12,35 @@ def records(path):
     with path.open(newline='',encoding='utf8') as f:return list(csv.DictReader(f))
 
 
+def refit_coverage(root, primary):
+    keys = ('dataset', 'method', 'split_seed', 'model_seed')
+    expected = {tuple(row[key] for key in keys) for row in primary}
+    refit = root / 'refit'
+    combined = refit / 'refit_locked_test_all.csv'
+    if combined.is_file():
+        rows = records(combined)
+    else:
+        rows = []
+        for path in sorted(refit.glob('*/split_*/seed_*/locked_test_runs.csv')):
+            state_path = path.with_name('V8_JOB_STATUS.json')
+            if not state_path.is_file():
+                continue
+            state = json.loads(state_path.read_text(encoding='utf8'))
+            if state.get('training_complete', state.get('status') == 'COMPLETED'):
+                rows.extend(records(path))
+    actual = {tuple(row.get(key) for key in keys) for row in rows}
+    matched = len(expected & actual)
+    if actual - expected or len(actual) != len(rows):
+        status = 'invalid'
+    elif not matched:
+        status = 'pending'
+    elif matched < len(expected):
+        status = 'partial'
+    else:
+        status = 'complete'
+    return dict(status=status, paired_runs=matched, expected_runs=len(expected))
+
+
 def build_checklist(root):
     root=Path(root);root.mkdir(parents=True,exist_ok=True)
     winners=records(root/'search/validation_winners.csv')
@@ -33,6 +62,7 @@ def build_checklist(root):
             errors.append('Combined final table missing; available child TEST jobs are partial')
     expected={(r['method'],r['split_seed']) for r in winners}
     actual={(r['method'],r['split_seed']) for r in final}
+    missing_job_score_archives = 0
     if any(k.startswith('test_') for r in candidate_rows for k in r):
         errors.append('TEST columns in validation-search table')
     if expected and actual!=expected:
@@ -48,11 +78,17 @@ def build_checklist(root):
             errors.append('Final configuration differs from winner: '+winner['method'])
         folder=root/'final'/winner['method']/('split_'+winner['split_seed'])
         state=folder/'V8_JOB_STATUS.json'
-        if not state.is_file() or json.loads(state.read_text()).get('status')!='COMPLETED':
+        state_data = json.loads(state.read_text(encoding='utf8')) if state.is_file() else {}
+        if state_data.get('status') != 'COMPLETED':
             errors.append('Incomplete final job state: '+winner['method'])
-        elif json.loads(state.read_text()).get('results_sha256'):
-            expected_hash=json.loads(state.read_text())['results_sha256']
-            if hashlib.sha256((folder/'locked_test_runs.csv').read_bytes()).hexdigest()!=expected_hash:
+        elif state_data.get('results_sha256'):
+            expected_hash = state_data['results_sha256']
+            scores = folder / 'locked_test_runs.csv'
+            if not scores.is_file():
+                # Compact bundles can carry the combined table and provenance
+                # while omitting redundant per-job score files.
+                missing_job_score_archives += 1
+            elif hashlib.sha256(scores.read_bytes()).hexdigest() != expected_hash:
                 errors.append('Final result checksum mismatch: '+winner['method'])
         source=winner.get('transferred_from_split')
         if source not in (None,'') and str(int(float(source)))!=str(int(float(winner['split_seed']))):
@@ -71,6 +107,7 @@ def build_checklist(root):
     modes=[json.loads(p.read_text(encoding='utf-8')).get('quick',False) for p in root.rglob('V8_STUDY_MODE.json')]
     smoke=any(modes)
     splits=len({r['split_seed'] for r in final})
+    refit = refit_coverage(root, final)
     stages={
         'validation_search':bool(winners),
         'locked_test':bool(final) and not errors,
@@ -80,7 +117,7 @@ def build_checklist(root):
         'matched_k_ablations':any(root.glob('ablations_matched_K_*/ablation_locked_test_runs.csv')),
         'loss_sensitivity_validation':(root/'lossstudy/loss_coefficient_validation.csv').is_file(),
         'loss_weight_alpha_beta':(root/'lossweights/LOSS_WEIGHT_PROTOCOL.json').is_file(),
-        'refit_train_plus_validation':(root/'refit/REFIT_VS_PRIMARY.csv').is_file(),
+        'refit_train_plus_validation':refit['status'] == 'complete',
         'model_optimization':(root/'optimize/OPTIMIZATION_SUMMARY.csv').is_file(),
         'fixed_k_sensitivity':(root/'kstudy/all_fixed_k_locked_runs.csv').is_file(),
         'sparsity':(root/'sparsity/SPARSITY_PROTOCOL.json').is_file(),
@@ -96,7 +133,8 @@ def build_checklist(root):
     result=dict(status=status,primary_partition='test' if final else 'val' if winners else None,
         expected_final_method_splits=len(expected),completed_final_method_splits=len(actual),
         final_rows=len(final),outer_splits=splits,smoke=smoke,fixed_default_pilot=fixed_main,
-        complete_primary=bool(final) and not errors,errors=errors,stages=stages,
+        complete_primary=bool(final) and not errors,errors=errors,stages=stages,refit=refit,
+        missing_final_job_score_archives=missing_job_score_archives,
         primary_test_table=str(final_file) if final else None,
         test_figure_directory=str(report/'figures'),workbook=str(workbook),
         journal_acceptance_or_sota_certified=False,
@@ -105,6 +143,7 @@ def build_checklist(root):
     lines=['# وضعیت خروجی‌های پژوهش نسخه۱۰','',f'وضعیت: `{status}`','',
         'این فهرست کامل‌بودن فایل‌ها را بررسی می‌کند؛ تأیید نوآوری، پیروزی بر رقبا یا کفایت داوری ژورنال نیست.','',
         f'- تعداد ردیف TEST: {len(final)}',f'- تعداد split داده: {splits}',
+        f'- پوشش Refit: {refit["paired_runs"]}/{refit["expected_runs"]} (`{refit["status"]}`)',
         f'- جدول اصلی: `{final_file}`',f'- نمودارهای TEST: `{report / "figures"}`',
         f'- فایل Excel: `{workbook}`','',
         '| بخش | موجود است؟ |','|---|---|']

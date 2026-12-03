@@ -92,8 +92,6 @@ def run(argv=None):
     options.execution=ExecutionConfig(storage=options.v8_storage,host_budget_mb=options.v8_host_budget_mb,cache_dir=options.v8_cache_dir,
         device=options.v8_device,reserve_fraction=options.v8_memory_reserve,pin_memory=options.v8_pin_memory,
         cpu_fallback=options.v8_cpu_fallback,ssd_budget_gb=options.v8_ssd_budget_gb).validate()
-    if options.v8_device.startswith("cuda") and not torch.cuda.is_available():
-        parser.error("CUDA was requested but this PyTorch environment has no CUDA device")
     options.retain_candidates=options.v8_retain_candidates
     if not any(arg == "--output" or arg.startswith("--output=") for arg in rest):
         rest += ["--output", "./results_v10"]

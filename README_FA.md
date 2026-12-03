@@ -4,7 +4,8 @@
 
 | سند | محتوا |
 |---|---|
-| [docs/ARGUMENTS_FA.md](docs/ARGUMENTS_FA.md) | همهٔ آرگومان‌ها، همهٔ مرحله‌ها، بودجهٔ دقیق هر پروفایل و تنظیمات عددی هر مدل (epoch، lr، batch، وزن لاس…) |
+| [notebooks/V10_Workflow_FA.ipynb](notebooks/V10_Workflow_FA.ipynb) | اجرای Paper روی ژوپیتر با طراحی ۲۰ split آرشیو و Refit |
+| [docs/ARGUMENTS_FA.md](docs/ARGUMENTS_FA.md) | همهٔ آرگومان‌ها، همهٔ مرحله‌ها، بودجهٔ هر پروفایل و تنظیمات مدل |
 | [docs/PROTOCOLS_AND_BASELINES_FA.md](docs/PROTOCOLS_AND_BASELINES_FA.md) | تنظیمات مقالات رقیب (AEMC-NE، AutoRec، MBMF)، اعداد گزارش‌شده، پروتکل A/B و دلیل فاصله با عدد مقالات |
 | [docs/MODEL_ARCHITECTURES_FA.html](docs/MODEL_ARCHITECTURES_FA.html) | شکل معماری Method1 تا Method7 (از روی کد)، آنچه در نسخهٔ ۱۰ روی هر مدل تغییر کرد، فاصله با عدد AEMC-NE و پیشنهادهای بهبود |
 | [docs/V8_RESULTS_REVIEW_FA.md](docs/V8_RESULTS_REVIEW_FA.md) | ارزیابی نتایج اجراهای نسخه۸ شما، نقاط قوت/ضعف هر مدل، اشکال‌های پیدا‌شده و فهرست کامل تغییرات v10 |
@@ -29,9 +30,8 @@ python paper_v10.py --stage all --profile light --datasets ml-1m --output ./resu
 python estimate_v10.py --profile paper --dataset ml-1m
 python paper_v10.py --stage all --profile paper --datasets ml-1m --output ./results_v10/paper_ml1m --device cuda
 
-# ۲-الف) بهینه‌سازی مدل‌های پیشنهادی (معماری + وزن لاس؛ فقط VALIDATION) و استفاده در اجرای مقاله
-python paper_v10.py --stage scan     --profile paper --datasets ml-1m --output ./results_v10/opt_ml1m --device cuda
-python paper_v10.py --stage optimize --output ./results_v10/opt_ml1m
+# ۲-الف) جست‌وجوی معماری و وزن loss روی Validation پیش از scan
+python paper_v10.py --stage optimize --profile paper --datasets ml-1m --output ./results_v10/opt_ml1m --device cuda --optimize-level light
 python paper_v10.py --stage all --profile paper --datasets ml-1m --output ./results_v10/paper_ml1m --device cuda \
   --optimized-configs ./results_v10/opt_ml1m/ml-1m/optimize/OPTIMIZED_CONFIGS.json
 

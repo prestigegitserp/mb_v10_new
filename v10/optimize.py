@@ -1,6 +1,6 @@
 """Controlled optimisation of Methods 1-7 (validation only; TEST once at the end).
 
-For each method, starting from its frozen scan winner on the screening split:
+For each method, starting from its default or frozen winner on the screening split:
 
   A  one-factor sweep of architecture / feature extraction / fusion / regularisation /
      optimiser settings (encoder width, bottleneck K, encoder depth, activation,
@@ -10,7 +10,7 @@ For each method, starting from its frozen scan winner on the screening split:
   C  loss weighting on the B result: loss-scale and gradient-norm analysis at the
      original weights, fixed grid beta (alpha = 1 - beta), and adaptive schemes
      (uncertainty weighting, GradNorm-style balancing, DWA);
-  D  locked TEST, once each: original winner, +architecture, +architecture+loss.
+  D  optional locked TEST: original, +architecture, +architecture+loss.
 
 The idea of each method is never removed: only settings that the method already
 exposes are changed, and new options (encoder depth, adaptive weighting) are
@@ -100,10 +100,23 @@ def run(pub, core, base, root, args):
     root = Path(root)
     folder = root / "optimize"
     folder.mkdir(parents=True, exist_ok=True)
-    anchors = [(tag, a) for tag, a in frozen_configurations(pub, base, root, args) if a.methods[0] in a.v8.models]
+    screening_split = base.core_config.split_seeds[0]
+    if args.analysis_source == 'defaults':
+        anchors = []
+        for method in base.methods:
+            if method in base.v8.models:
+                anchor = copy.deepcopy(base)
+                anchor.methods = (method,)
+                anchor.core_config.split_seeds = (screening_split,)
+                anchors.append((f'{method}/split_{screening_split}', anchor))
+    else:
+        anchors = [(tag, anchor) for tag, anchor in frozen_configurations(pub, base, root, args)
+                   if anchor.methods[0] in anchor.v8.models and anchor.core_config.split_seeds == (screening_split,)]
     chosen = set(args.loss_methods.split(",")) if getattr(args, "loss_methods", None) else None
     if chosen:
         anchors = [(tag, a) for tag, a in anchors if a.methods[0] in chosen]
+    if not anchors:
+        raise ValueError('Optimize requires a requested Method1–Method7 on the screening split')
     trials, curves, final_configs, locked = [], [], {}, []
 
     def train(tag, anchor, model_cfg, k, phase, factor, label, diagnostics=False):
@@ -187,9 +200,10 @@ def run(pub, core, base, root, args):
                                      loss_setting=best_loss[1], val_original=base_val, val_architecture=arch_val,
                                      val_final=best_loss[0], screening_split=list(anchor.core_config.split_seeds))
         engine.json_write(folder / "OPTIMIZED_CONFIGS.json", dict(
-            dataset=base.data.dataset, selected_on="VALIDATION of the screening split only",
+            dataset=base.data.dataset, protocol=base.v8.protocol,
+            selected_on="VALIDATION of the screening split only",
             methods=final_configs))
-        if getattr(args, "dry_run", False):
+        if args.optimize_validation_only:
             continue
         print(f"[OPTIMIZE] {method}: phase D (one locked TEST each: original / +arch / +arch+loss)", flush=True)
         for kind, cfg, k in (("original", original, k0), ("architecture", arch_cfg, arch_k), ("architecture+loss", loss_cfg, arch_k)):
@@ -205,9 +219,11 @@ def run(pub, core, base, root, args):
     summarise(folder)
     engine.json_write(folder / "OPTIMIZE_PROTOCOL.json", anchor_protocol(
         anchors, kind="controlled architecture + loss-weight optimisation", min_gain=MIN_GAIN,
-        level="light" if light else "full", optimisation_selection="VALIDATION only; TEST evaluated once per configuration in phase D",
+        level="light" if light else "full", optimisation_selection="VALIDATION only",
+        locked_test_comparisons=not args.optimize_validation_only,
         use_in_paper_run="--optimized-configs <this folder>/OPTIMIZED_CONFIGS.json"))
-    plots(folder)
+    if base.auto_generate_plots:
+        plots(folder)
 
 
 def summarise(folder):

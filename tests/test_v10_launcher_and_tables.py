@@ -32,21 +32,28 @@ def test_paper_profile_searches_one_split_and_tests_all_splits(tmp_path):
     assert _value(final, '--model-seeds') == '11,22'
     assert '--scan-only' in scan and final[2] == 'final'
     kstudy = next(c for _, s, c in commands if s == 'kstudy')
-    assert _value(kstudy, '--k') == '10,20,32'
+    assert _value(kstudy, '--k') == '10,20,50'
     loss = next(c for _, s, c in commands if s == 'lossweights')
-    assert _value(loss, '--loss-grid') == '0,0.25,0.5,0.75,0.9,0.95,1'
+    assert _value(loss, '--loss-grid') == '0,0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1'
     # Baselines are never truncated unless the user explicitly asks.
     assert all('--v8-baseline-max-epochs' not in c for _, _, c in commands)
 
 
-def test_include_refit_runs_after_test_on_all_splits(tmp_path):
+@pytest.mark.parametrize('dataset', ['ml-100k', 'ml-1m'])
+def test_paper_aemc_uses_archived_notebook_budget(tmp_path, dataset):
     a, _ = resolve_recipe(parser().parse_args(['--stage', 'develop', '--profile', 'paper', '--protocol', 'aemc-paper',
-                                               '--datasets', 'ml-1m', '--include-refit', '--output', str(tmp_path)]))
+                                               '--datasets', dataset, '--include-refit', '--output', str(tmp_path)]))
     commands = build_commands(a)
     assert [s for _, s, _ in commands] == ['scan', 'test', 'refit']
-    refit = commands[2][2]
-    assert refit[2] == 'refit' and _value(refit, '--split-seeds') == '4101,4102,4103,4104,4105'
-    assert _value(refit, '--refit-monitor-fraction') == '0.1'
+    _, scan = commands[0][1:]
+    assert _value(scan, '--split-seeds') == '4101'
+    assert _value(scan, '--v8-search-jobs-per-method') == '10'
+    assert _value(scan, '--v8-max-epochs') == '250' and _value(scan, '--v8-steps-per-epoch') == '3'
+    for _, _, command in commands[1:]:
+        assert _value(command, '--split-seeds') == ','.join(map(str, range(4101, 4121)))
+        assert _value(command, '--model-seeds') == '11'
+    assert _value(commands[2][2], '--refit-monitor-fraction') == '0.1'
+    assert effective(a, dataset)['kstudy_k'] == '10,20,50'
 
 
 def test_baseline_paper_replay_goes_through_all_paper_splits(tmp_path):
@@ -95,6 +102,28 @@ def test_optimize_output_can_join_study_before_scan(tmp_path):
     manifest.write_text('{}')
     with pytest.raises(ValueError, match='fresh'):
         resolve_recipe(args)
+
+
+def test_saved_effective_budget_and_fresh_optimize_scope(tmp_path):
+    settings = {'datasets': 'ml-1m', 'protocol': 'aemc-paper', 'profile': 'paper'}
+    from paper_v10 import budget_for
+    budget = budget_for('paper', 'ml-1m', 'aemc-paper')
+    budget['max_epochs'] = 219
+    (tmp_path / 'V10_RECIPE.json').write_text(json.dumps({
+        'settings': settings, 'effective_budgets': {'ml-1m': budget}}))
+    recipe, _ = resolve_recipe(parser().parse_args(['--stage', 'optimize', '--output', str(tmp_path)]))
+    cmd = build_commands(recipe)[0][2]
+    assert _value(cmd, '--v8-max-epochs') == '219'
+    assert _value(cmd, '--analysis-source') == 'defaults' and '--optimize-validation-only' in cmd
+    assert _value(cmd, '--split-seeds') == '4101'
+
+
+def test_estimator_uses_matching_aemc_paper_repetitions():
+    from estimate_v10 import main as estimate
+    plan = estimate(['--profile', 'paper', '--protocol', 'aemc-paper', '--dataset', 'ml-1m',
+                     '--methods', 'Method7', '--include-refit'])
+    counts = {row['stage'].split()[0]: row['trainings'] for row in plan['summary']}
+    assert counts['scan'] == 10 and counts['test'] == counts['refit'] == 20
 
 
 def test_smoke_uses_quick_scan_and_test(tmp_path):

@@ -106,14 +106,33 @@ def summarise_locked_runs(runs):
     return result.merge(pd.DataFrame(choices),on=["dataset","method"],validate="one_to_one")
 
 
-def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,compact=False):
+def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,compact=False,reuse=False):
     root=Path(root);runs=runs.copy()
     if validation_only and any(str(c).startswith("test_") for c in runs):raise ValueError("Test columns forbidden in validation reports")
     if "init_mode" in runs:runs["init_mode"]=runs.init_mode.fillna("NA")
     report=root/"publication";tables=report/"tables";figures=report/"figures"
     old_manifest=report/'REPORT_MANIFEST.json'
-    if plots and old_manifest.is_file():
-        for item in json.loads(old_manifest.read_text()).get('figures',[]):
+    renderer = Path(__file__).parent
+    code = hashlib.sha256()
+    for name in ('reporting.py', 'publication.py', 'export.py', 'figures.py', 'quality.py'):
+        code.update((renderer / name).read_bytes())
+    report_identity = dict(rows_sha256=hashlib.sha256(runs.to_csv(index=False, float_format='%.17g').encode()).hexdigest(),
+                           renderer_sha256=code.hexdigest(), validation_only=validation_only,
+                           plots=plots, combined=combined, compact=compact)
+    previous_report = json.loads(old_manifest.read_text(encoding='utf8')) if old_manifest.is_file() else {}
+    if reuse and previous_report.get('report_identity') == report_identity and (report / 'research_tables.xlsx').is_file():
+        artifacts = [row['path'] for row in previous_report['tables']] + previous_report['figures']
+        unchanged = all((report / path).is_file() for path in artifacts)
+        for source in previous_report['sources']:
+            path = Path(source['path'])
+            if not path.is_file() or path.stat().st_mtime_ns != source.get('modified_ns'):
+                unchanged = False
+                break
+        if unchanged:
+            print(f'[RESUME REPORT] {report}', flush=True)
+            return previous_report
+    if plots:
+        for item in previous_report.get('figures',[]):
             previous=report/item
             if previous.parent==figures and previous.suffix in ('.pdf','.svg','.png'):previous.unlink(missing_ok=True)
     tables.mkdir(parents=True,exist_ok=True);primary="val" if validation_only else "test"
@@ -175,12 +194,12 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
         support_counts = None if not assignment.is_file() else support_counts
         if assignment.is_file():
             stat = assignment.stat()
-            identity = (stat.st_dev, stat.st_ino)
-            if identity != last_assignment or support_counts is None:
+            assignment_identity = (stat.st_dev, stat.st_ino)
+            if assignment_identity != last_assignment or support_counts is None:
                 full = pd.read_csv(assignment, usecols=['userId', 'movieId', 'split'])
                 train = full[full.split == 'train']
                 support_counts = (int(full.movieId.max()) + 1, train.userId.value_counts(), train.movieId.value_counts())
-                last_assignment = identity
+                last_assignment = assignment_identity
         dataset_manifest=source_root/'dataset_manifest.json'
         rating_range=json.loads(dataset_manifest.read_text()).get('documented_range') if dataset_manifest.is_file() else None
         for part in partitions:
@@ -200,7 +219,9 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
                                   NRMSE_range=rmse/(rating_range[1]-rating_range[0]),
                                   NMAE_range=absolute.mean()/(rating_range[1]-rating_range[0]))
                 recomputed.append(record)
-                sources.append(dict(path=str(path),partition=part,n=len(error),sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+                sources.append(dict(path=str(path),partition=part,n=len(error),
+                                    sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                                    modified_ns=path.stat().st_mtime_ns))
                 frame=pd.DataFrame(dict(pair_id=pair,truth=truth,prediction=prediction,residual=error,absolute_error=absolute,squared_error=error**2))
                 archive_columns={}
                 for name in archive.files:
@@ -287,7 +308,7 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
     from .publication import finish_report
     finish_report(root,report,runs,primary,plots=plots,smoke=smoke)
     manifest=dict(format="MBMF-V8-report",stage="validation_only" if validation_only else "locked_test",primary_metric=primary+"_RMSE",
-        compact=compact, prediction_partitions=list(partitions),
+        compact=compact, prediction_partitions=list(partitions), report_identity=report_identity,
         test_used_for_selection=False,plots_generated=plots,smoke_only=smoke,
         renderer_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         single_split_caution="No independent-split CI when n=1; multi-split bars are SD",

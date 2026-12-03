@@ -2,7 +2,7 @@
 
 Profiles (configs/budgets.json):
   light  quick but complete success check (1 split, 1 seed, short budgets)
-  paper  publication run, sized for about one day per dataset on one GPU
+  paper  research budget; AEMC-paper uses the archived 20-split design on ML-100K/1M
 Protocols:
   common         per-user random 80/10/10, identical data for every model (main table)
   aemc-paper     global random 85.5/4.5/10 (AEMC-NE ICLR'24 protocol)
@@ -100,9 +100,15 @@ def budgets():
     return json.loads((ROOT / 'configs' / 'budgets.json').read_text(encoding='utf8'))
 
 
-def budget_for(profile, dataset):
-    table = budgets()[profile]
-    return {**table['default'], **table.get(dataset, {})}
+def budget_for(profile, dataset, protocol='common'):
+    definitions = budgets()
+    table = definitions[profile]
+    budget = {**table['default'], **table.get(dataset, {})}
+    protocol_settings = definitions['protocols'].get(protocol, {})
+    if profile == 'paper' and dataset in protocol_settings.get('paper_datasets', ()):
+        budget.update(split_seeds=protocol_settings['recommended_split_seeds'],
+                      model_seeds=protocol_settings['paper_model_seeds'])
+    return budget
 
 
 def command_text(command):
@@ -118,7 +124,8 @@ def resolve_recipe(a):
         if given.get(key) is not None:
             given[key] = str(Path(given[key]).resolve())
     path = root / 'V10_RECIPE.json'
-    saved = json.loads(path.read_text())['settings'] if path.is_file() else {}
+    document = json.loads(path.read_text(encoding='utf8')) if path.is_file() else {}
+    saved = document.get('settings', {})
     for key, value in given.items():
         if key == 'optimized_configs' and saved.get(key) is None and not any(root.glob('*/search/V8_SEARCH_PLAN.json')):
             continue
@@ -156,12 +163,16 @@ def resolve_recipe(a):
     values['data_root'] = str(Path(values['data_root']).resolve())
     values['cache_dir'] = str(Path(values['cache_dir']).resolve())
     values['output'] = root
+    values['frozen_budgets'] = document.get('effective_budgets', {})
     return argparse.Namespace(**values), path
 
 
 def effective(a, dataset):
-    """Budget for one dataset: budgets.json default < dataset entry < explicit CLI flag."""
-    out = budget_for(a.profile, dataset)
+    """Use the recorded research budget when continuing a saved study."""
+    frozen = getattr(a, 'frozen_budgets', {})
+    if dataset in frozen:
+        return frozen[dataset].copy()
+    out = budget_for(a.profile, dataset, a.protocol)
     for key in BUDGET_KEYS:
         if getattr(a, key, None) is not None:
             out[key] = getattr(a, key)
@@ -186,7 +197,7 @@ def build_commands(a):
         search_seeds = ','.join(seeds) if a.search_all_splits else seeds[0]
         config = ROOT / 'configs' / a.profile / (dataset + '.json')
         common = ['--datasets', dataset, '--data-root', a.data_root, '--output', str(a.output),
-                  '--scan-mode', 'hybrid', '--analysis-source', 'winners', '--v8-config', str(config),
+                  '--scan-mode', 'hybrid', '--v8-config', str(config),
                   '--v8-protocol', a.protocol, '--v8-device', a.device, '--v8-threads', str(a.threads),
                   '--v8-storage', a.storage, '--v8-host-budget-mb', str(a.host_budget_mb),
                   '--v8-ssd-budget-gb', str(a.ssd_budget_gb), '--v8-cache-dir', a.cache_dir,
@@ -228,10 +239,16 @@ def build_commands(a):
         for stage in requested:
             command = {'test': 'final', 'report-refit': 'report'}.get(stage, stage)
             scope = stage in SEARCH_SCOPE
-            seeds_args = ['--split-seeds', search_splits if scope else ','.join(splits),
-                          '--model-seeds', search_seeds if scope else ','.join(seeds)]
+            stage_splits = search_splits if scope else ','.join(splits)
+            stage_seeds = search_seeds if scope else ','.join(seeds)
+            analysis_source = 'winners'
+            if stage == 'optimize':
+                stage_splits, stage_seeds = splits[0], seeds[0]
+                if a.search_all_splits or not (a.output/dataset/'search'/'validation_winners.csv').is_file():
+                    analysis_source = 'defaults'
+            seeds_args = ['--split-seeds', stage_splits, '--model-seeds', stage_seeds]
             k = b['kstudy_k'] if stage == 'kstudy' else b['k']
-            extra = ['--k', str(k)]
+            extra = ['--k', str(k), '--analysis-source', analysis_source]
             # TRAIN RMSE at every validation tick: by default only for the final
             # TEST models (TRAIN/VAL learning curves for the paper); search stays fast.
             train_curves = (stage in ('test', 'refit')) if a.epoch_train_rmse == 'test-only' else bool(a.epoch_train_rmse)
@@ -246,8 +263,11 @@ def build_commands(a):
                 extra += ['--refit-monitor-fraction', str(a.refit_monitor_fraction)]
             if stage == 'report-refit':
                 extra += ['--report-refit-only']
+            elif stage == 'report' and a.stage == 'all':
+                extra += ['--reuse-ready-reports']
             if stage == 'optimize':
                 extra += ['--optimize-level', a.optimize_level or ('full' if a.profile == 'paper' else 'light')]
+                extra += ['--optimize-validation-only']
             if command not in ('plan', 'report', 'curves', 'audit'):
                 extra += ['--resume']
             commands.append((dataset, stage, [sys.executable, str(ROOT / 'run_v10.py'), command,
@@ -284,10 +304,14 @@ def main(argv=None):
     if not a.dry_run:
         a.output.mkdir(parents=True, exist_ok=True)
         if not recipe_path.exists() or given.optimized_configs is not None:
-            settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items() if k not in FLEXIBLE}
+            settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items()
+                        if k not in FLEXIBLE and k != 'frozen_budgets'}
             settings.update({k: getattr(a, k) for k in ('data_root', 'cache_dir', 'device', 'threads', 'storage',
                                                         'host_budget_mb', 'ssd_budget_gb', 'no_plots', 'epoch_train_rmse')})
-            recipe_path.write_text(json.dumps(dict(version=10, settings=settings), indent=2) + '\n')
+            from v10 import __version__
+            planned = {dataset: effective(a, dataset) for dataset, _, _ in commands}
+            recipe_path.write_text(json.dumps(dict(version=10, release=__version__, settings=settings,
+                                                   effective_budgets=planned), indent=2) + '\n', encoding='utf8')
     for dataset, stage, command in commands:
         print(f'\n>>> [{dataset}] stage={stage}\n' + command_text(command), flush=True)
         if a.dry_run:

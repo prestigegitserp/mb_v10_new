@@ -107,7 +107,7 @@ def run(pub, core, base, root, args):
     if not frames:
         return
     _write(pd.concat(frames, ignore_index=True, sort=False), out / 'refit_locked_test_all.csv')
-    rebuild(root, base.v8.protocol, plots=base.auto_generate_plots)
+    rebuild(root, base.v8.protocol, plots=base.auto_generate_plots, reuse=bool(args.resume))
 
 
 def _cohort(folder, split):
@@ -151,7 +151,7 @@ def _completed_jobs(root, final):
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
 
 
-def rebuild(root, protocol, *, plots=True):
+def rebuild(root, protocol, *, plots=True, reuse=False):
     from .engine import json_write
     from .paper_tables import build as build_tables
     from .reporting import _write, generate_report
@@ -212,7 +212,7 @@ def rebuild(root, protocol, *, plots=True):
     comparison = out / 'PAPER_REFERENCE_COMPARISON.csv'
     if comparison.is_file():
         _write(pd.read_csv(comparison), table_dir / 'refit_paper_reference.csv')
-    generate_report(out, refit, plots=plots, compact=True)
+    generate_report(out, refit, plots=plots, compact=True, reuse=reuse)
     if plots:
         _plot(out, summary, metrics, scope)
     return status

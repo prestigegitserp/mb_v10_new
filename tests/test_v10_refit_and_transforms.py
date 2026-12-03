@@ -50,7 +50,7 @@ def arguments(tmp_path, methods):
             '--v8-no-plots', '--v8-storage', 'resident', '--output', str(tmp_path / 'run')]
 
 
-def test_sparsity_and_refit_are_applied_inside_isolated_workers(tmp_path):
+def test_sparsity_and_refit_are_applied_inside_isolated_workers(tmp_path, capsys):
     torch.set_num_threads(1)
     args = arguments(tmp_path, 'BiasMF,Method4')
     run(['scan', '--scan-only', *args])
@@ -80,6 +80,11 @@ def test_sparsity_and_refit_are_applied_inside_isolated_workers(tmp_path):
         current = json.loads(row.config_key)['config']
         changed = {k for k in primary if primary.get(k) != current.get(k)}
         assert changed <= {'max_epochs', 'val_patience'}, changed
+    process_file = root / 'refit/BiasMF/split_4101/seed_11/V8_JOB_PROCESS.json'
+    process_record = process_file.read_bytes()
+    run(['refit', '--resume', *args])
+    assert process_file.read_bytes() == process_record
+    assert '[RESUME REPORT]' in capsys.readouterr().out
 
 
 def test_refit_reports_only_matched_seeds_on_an_interrupted_study(tmp_path, monkeypatch):
@@ -102,3 +107,18 @@ def test_refit_reports_only_matched_seeds_on_an_interrupted_study(tmp_path, monk
     assert summary.paired_runs == 1 and summary.primary_runs == 2
     assert summary.primary_test_RMSE == pytest.approx(.8)
     assert summary.change_test_RMSE == pytest.approx(-.01)
+    search = tmp_path / 'search'
+    job = search / 'jobs/default__AutoRec'
+    job.mkdir(parents=True)
+    rows.assign(scan_job='default__AutoRec', n=1).to_csv(search / 'validation_winners.csv', index=False)
+    for seed in rows.split_seed:
+        fitted = tmp_path / 'final' / 'AutoRec' / f'split_{seed}'
+        fitted.mkdir(parents=True)
+        (fitted / 'V8_JOB_STATUS.json').write_text(json.dumps({'status': 'COMPLETED', 'results_sha256': 'archived'}))
+        for directory in (fitted, job):
+            (directory / f'V8_PROTOCOL_{seed}.json').write_text(json.dumps({'data_signature': {}}))
+    from v10.readiness import build_checklist
+    checklist = build_checklist(tmp_path)
+    assert checklist['complete_primary'] and checklist['missing_final_job_score_archives'] == 2
+    assert checklist['refit'] == {'status': 'partial', 'paired_runs': 1, 'expected_runs': 2}
+    assert not checklist['stages']['refit_train_plus_validation']

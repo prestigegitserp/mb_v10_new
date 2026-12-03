@@ -476,13 +476,25 @@ def installed(engine, options):
                             **archive_cache.get("extras", {}))
     def job(pub_,core_,cfg,folder,*,args,validation_only=False,extra=None):
         from .retention import prune_completed_recovery
+        from .locking import study_lock
         cfg._v8_resume=bool(args.resume)
         cfg._v8_shared_data_root=str(Path(args.output).resolve()/"_shared_data")
+        folder = Path(folder)
         if options.v8_isolate_jobs and not getattr(options,"_v8_worker",False):
             import os,subprocess,sys
             from dataclasses import asdict
             from .engine import json_write
-            folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
+            state_path = folder / 'V8_JOB_STATUS.json'
+            scores = folder / ('candidate_validation_runs.csv' if validation_only else 'locked_test_runs.csv')
+            if args.resume and state_path.is_file() and scores.is_file():
+                with study_lock(folder):
+                    state = json.loads(state_path.read_text(encoding='utf8'))
+                    if state.get('training_complete', state.get('status') == 'COMPLETED'):
+                        # The normal resume path checks the scientific identity and result hash.
+                        table = old_job(pub_, core_, cfg, folder, args=args, validation_only=validation_only, extra=extra)
+                        prune_completed_recovery(folder)
+                        return table
+            folder.mkdir(parents=True,exist_ok=True)
             source=dict(vars(options));source.pop("study",None);source.pop("execution",None)
             specs=active["locked_specs"] or {}
             request=folder/("V8_WORKER_REQUEST_"+str(os.getpid())+".json")
@@ -498,7 +510,6 @@ def installed(engine, options):
             prune_completed_recovery(folder)
             import pandas as pd
             return pd.read_csv(folder/("candidate_validation_runs.csv" if validation_only else "locked_test_runs.csv"))
-        from .locking import study_lock
         with study_lock(folder):
             result=old_job(pub_,core_,cfg,folder,args=args,validation_only=validation_only,extra=extra)
             prune_completed_recovery(folder)

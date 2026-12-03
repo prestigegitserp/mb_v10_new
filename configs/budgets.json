@@ -1,5 +1,5 @@
 {
-  "_doc": "Experiment budgets read by paper_v10.py. 'default' applies to every dataset; a dataset entry overrides single keys. Explicit CLI flags override both. See docs/ARGUMENTS_FA.md for the meaning of every key.",
+  "_doc": "paper_v10.py budgets. Precedence: profile defaults, dataset, paper protocol seeds, explicit CLI. Effective budgets are saved with the study recipe.",
   "light": {
     "default": {
       "split_seeds": "2026",
@@ -14,6 +14,9 @@
       "loss_refine_step": 0.0,
       "ablation_set": "core",
       "search_split_count": 1
+    },
+    "ml-1m": {
+      "kstudy_k": "10,20"
     }
   },
   "paper": {
@@ -34,12 +37,6 @@
     "ml-100k": {
       "split_seeds": "4101,4102,4103,4104,4105,4106,4107,4108,4109,4110",
       "model_seeds": "11,22,33"
-    },
-    "ml-1m": {
-      "search_jobs_per_method": 8,
-      "kstudy_k": "10,20,32",
-      "keep_rates": "0.5,0.7",
-      "loss_grid": "0,0.25,0.5,0.75,0.9,0.95,1"
     },
     "ml-10m": {
       "split_seeds": "4101,4102,4103",
@@ -69,7 +66,12 @@
   },
   "protocols": {
     "common": {"note": "per-user random 80/10/10 split; every model trained on the same TRAIN, selected on the same VALIDATION, tested once on TEST"},
-    "aemc-paper": {"note": "AEMC-NE ICLR'24: global random 90/10 with 5% of train for tuning -> 85.5/4.5/10; the paper averages 20 random splits", "recommended_split_seeds": "4101,4102,4103,4104,4105,4106,4107,4108,4109,4110,4111,4112,4113,4114,4115,4116,4117,4118,4119,4120"},
+    "aemc-paper": {
+      "note": "85.5/4.5/10 global split. Archived paper notebooks used 20 splits and one model seed.",
+      "recommended_split_seeds": "4101,4102,4103,4104,4105,4106,4107,4108,4109,4110,4111,4112,4113,4114,4115,4116,4117,4118,4119,4120",
+      "paper_datasets": ["ml-100k", "ml-1m"],
+      "paper_model_seeds": "11"
+    },
     "autorec-paper": {"note": "AutoRec WWW'15: global random 90/10 with 10% of train for tuning -> 81/9/10; 5 random splits", "recommended_split_seeds": "4101,4102,4103,4104,4105"}
   }
 }

@@ -277,7 +277,8 @@ def run_final(pub,core,base,dsroot,args,scan_results=None):
         assess_final(root,combined,base.v8.protocol)
         from .paper_tables import build as build_paper_tables
         build_paper_tables(root,combined,base.v8.protocol)
-        generate_report(root,combined,combined=True,plots=base.auto_generate_plots)
+        generate_report(root,pd.read_csv(root/'final_locked_test_all.csv'),combined=True,
+                        plots=base.auto_generate_plots,reuse=bool(args.resume))
         components=eligible_blend(args,base)
         if components:
             from .ensemble import apply_locked_blend
@@ -334,7 +335,7 @@ def run_kstudy(pub,core,base,dsroot,args):
         all_runs.append(rows)
     if all_runs:
         pd.concat(all_runs,ignore_index=True).to_csv(root/'all_fixed_k_locked_runs.csv',index=False)
-        plot_k_rmse(root,root/'figures')
+        if REPORT_PLOTS:plot_k_rmse(root,root/'figures')
     json_write(root/'K_STUDY_PROTOCOL.json',anchor_protocol(configurations,kind='fixed-K sensitivity',test_role='descriptive; never select K on these test curves'))
 
 def run_ablation(pub,core,base,dsroot,args):
@@ -503,8 +504,10 @@ def main(argv=None):
     ap=argparse.ArgumentParser(description='MBMF v10 — eight research models, validation locking and complete reports')
     ap.add_argument('command',choices=['plan','all','scan','final','test','main','ablation','ablation-fixed','kstudy','calibration','sparsity','density','temporal','convergence','audit','curves','self-test','report','ensemble','lossstudy','lossweights','refit','optimize'])
     ap.add_argument('--optimize-level',choices=['light','full'],default='full',help='optimize: size of the factor and loss-weight grids')
+    ap.add_argument('--optimize-validation-only', action='store_true', help='optimize: omit the optional locked TEST comparisons')
     ap.add_argument('--refit-monitor-fraction',type=float,default=.1,help='refit: share of VALIDATION kept out of training as a monitor set')
     ap.add_argument('--report-refit-only', action='store_true', help='report: rebuild only the Refit statistics, workbook and figures')
+    ap.add_argument('--reuse-ready-reports', action='store_true', help='report: reuse matching primary and Refit reports produced by all')
     ap.add_argument('--loss-methods')
     ap.add_argument('--loss-parameters')
     ap.add_argument('--loss-grid',default=None,help='lossweights: comma-separated beta values (alpha=1-beta)')
@@ -595,12 +598,13 @@ def main(argv=None):
                 summarise_locked_runs(pd.read_csv(combined)).to_csv(combined.parent/'final_locked_test_summary.csv',index=False)
                 from .paper_tables import build as build_paper_tables
                 build_paper_tables(combined.parent,pd.read_csv(combined),protocol)
-                generate_report(combined.parent,pd.read_csv(combined),combined=True,plots=REPORT_PLOTS)
+                generate_report(combined.parent,pd.read_csv(combined),combined=True,plots=REPORT_PLOTS,
+                                reuse=a.reuse_ready_reports)
             if (root/ds/'refit').is_dir():
                 from .refit import rebuild as rebuild_refit
                 from .locking import study_lock
                 with study_lock(root/ds/'refit'):
-                    rebuild_refit(root/ds, protocol, plots=REPORT_PLOTS)
+                    rebuild_refit(root/ds, protocol, plots=REPORT_PLOTS, reuse=a.reuse_ready_reports)
             if (root/ds/'optimize'/'OPTIMIZE_TRIALS.csv').is_file():
                 from .optimize import summarise as optimize_summary, plots as optimize_plots
                 optimize_summary(root/ds/'optimize')
