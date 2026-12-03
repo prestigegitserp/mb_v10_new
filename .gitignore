@@ -1,0 +1,9 @@
+__pycache__/
+.pytest_cache/
+*.pyc
+datasets/
+results*/
+v10_cache/
+_shared_data/
+*.pt
+*.zip

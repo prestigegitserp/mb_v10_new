@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>معماری Method1 تا Method7</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* layout: one reading column; wide figures scroll on their own */
+  --ink:#16202c; --muted:#556170; --paper:#f6f7f9; --card:#ffffff; --line:#c9d0d9;
+  --accent:#1d5fa8; --new:#b45309; --good:#1f7a4d; --bad:#b42318;
+  --font-body:"Vazirmatn",Tahoma,sans-serif; --font-mono:"JetBrains Mono",ui-monospace,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){:root:not([data-theme="light"]){
+  --ink:#e6eaf0; --muted:#9aa5b4; --paper:#11161d; --card:#18202a; --line:#344150;
+  --accent:#7fb0e8; --new:#f0a14a; --good:#5cc08f; --bad:#f2837a; color-scheme:dark}}
+:root[data-theme="dark"]{
+  --ink:#e6eaf0; --muted:#9aa5b4; --paper:#11161d; --card:#18202a; --line:#344150;
+  --accent:#7fb0e8; --new:#f0a14a; --good:#5cc08f; --bad:#f2837a; color-scheme:dark}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--font-body);font-size:16px;line-height:1.85}
+main{max-width:980px;margin:0 auto;padding:28px 16px 64px}
+h1{font-size:1.7rem;line-height:1.4;margin:0 0 6px;text-wrap:balance}
+h2{font-size:1.25rem;margin:44px 0 10px;padding-top:10px;border-top:1px solid var(--line);text-wrap:balance}
+h3{font-size:1.05rem;margin:28px 0 6px;text-wrap:balance}
+p,li{max-width:72ch}
+.lead{color:var(--muted);margin:0 0 18px}
+code,.mono{font-family:var(--font-mono);font-size:.86em;direction:ltr;unicode-bidi:embed}
+.tldr{background:var(--card);border:1px solid var(--line);border-inline-start:4px solid var(--accent);border-radius:8px;padding:14px 18px}
+.tldr ul{margin:6px 0;padding-inline-start:20px}
+.tablewrap{overflow-x:auto;margin:12px 0}
+table{border-collapse:collapse;width:100%;font-size:.92rem;background:var(--card)}
+th,td{border:1px solid var(--line);padding:7px 9px;vertical-align:top;text-align:start}
+th{background:color-mix(in srgb,var(--accent) 10%,var(--card))}
+td.num,th.num{font-variant-numeric:tabular-nums;direction:ltr;text-align:right;white-space:nowrap}
+figure{margin:14px 0 6px;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px}
+figure .scroll{overflow-x:auto}
+svg{display:block;width:100%;min-width:760px;height:auto;color:var(--ink);font-family:var(--font-mono)}
+figcaption{font-size:.9rem;color:var(--muted);margin-top:6px}
+.bx{fill:var(--card);stroke:var(--line);stroke-width:1.2}
+.bx.new{stroke:var(--new);stroke-width:2;stroke-dasharray:6 4}
+.bt{font-family:var(--font-body);font-weight:700;font-size:12.5px;fill:currentColor}
+.bl{font-size:11px;fill:currentColor}
+.bl.newt{fill:var(--new);font-weight:700}
+.ar{stroke:currentColor;stroke-width:1.2;fill:none}
+.al{font-size:11px;fill:var(--muted)}
+.chip{display:inline-block;font-size:.8rem;padding:1px 9px;border-radius:999px;border:1px solid var(--line);margin-inline-start:8px;vertical-align:middle}
+.chip.hi{border-color:var(--good);color:var(--good)} .chip.mid{border-color:var(--accent);color:var(--accent)} .chip.lo{border-color:var(--muted);color:var(--muted)}
+.legend{font-size:.9rem;color:var(--muted)}
+.legend b{color:var(--new)}
+.k{color:var(--muted)}
+.good{color:var(--good)} .bad{color:var(--bad)}
+ol li,ul li{margin:3px 0}
+</style></head><body><main>
+<h1>معماری Method1 تا Method7 و آنچه در نسخهٔ ۱۰ تغییر کرد</h1>
+<p class="lead">همهٔ شکل‌ها از روی کد واقعی <code>v10/models.py</code>، <code>v10/history.py</code> و <code>v10/readout.py</code> کشیده شده‌اند. اعداد فقط از اجراهایی است که واقعاً انجام شده و منبعشان کنار هر عدد آمده است.</p>
+<div class="tldr"><b>خلاصه</b><ul>
+<li>معادلهٔ هستهٔ هیچ‌کدام از ۷ مدل عوض نشده است. سه گزینهٔ جدید اضافه شد که پیش‌فرضشان «خاموش» است: عمق encoder (<code>history_depth</code>)، وزن α برای لاس اصلی با وزن‌دهی تطبیقی، و نسخهٔ نام‌دار Method7 (+AR context).</li>
+<li>بیشترین کار روی Method7 انجام شد. encoder دولایه به‌همراه سیگنال raw، روی TEST یک split از ML-100K، RMSE را از 0.8999 به 0.8956 رساند (AutoRec: 0.8966).</li>
+<li>Method5 هم بهینه‌سازی شد، ولی بهبودش روی TEST تأیید نشد. Method1، 2، 3، 4 و 6 هنوز مرحلهٔ <code>optimize</code> را ندیده‌اند و فقط جست‌وجوی معمول scan روی آن‌ها اجرا شده است.</li>
+<li>به 0.8767 (عدد AEMC-NE) نرسیده‌ایم. حدود نیمی از فاصله تفاوت پروتکل است (۸۰٪ در برابر ۹۰٪ دادهٔ آموزش) و نیم دیگر ظرفیت کمتر Method7 نسبت به Autoencoderهای ۵۰۰ نورونی. پیشنهادهای بخش ۵ همین را هدف گرفته‌اند.</li>
+<li>MNAR در مقالهٔ AEMC-NE «معیار» نیست؛ یک سازوکار گم‌شدن داده است (پیوست F، جدول ۸). اکنون به‌صورت دو پروتکل <code>aemc-mcar</code> و <code>aemc-mnar</code> در کد هست و عدد مقاله کنار عدد ما چاپ می‌شود.</li>
+</ul></div>
+
+<h2>۱. دقیقاً چه کاری روی هر مدل انجام شد</h2>
+<p>ستون «کد مدل» یعنی تغییر در خود معادلات یا لایه‌ها، و ستون «تنظیمات و جست‌وجو» یعنی فقط مقدار پارامترها یا نامزدهای جست‌وجو. همهٔ اعداد TEST از یک split و یک seed روی ML-100K (پروتکل common، بودجهٔ light) هستند و نوسان آن‌ها حدود ±0.003 است.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>مدل</th><th>کد مدل</th><th>تنظیمات و جست‌وجو</th><th>آزمایش اجراشده</th><th>نتیجهٔ اندازه‌گیری‌شده</th></tr></thead><tbody>
+<tr><td>همهٔ ۱ تا ۷</td><td>سه گزینهٔ جدید با پیش‌فرض بی‌اثر: <code>history_depth</code> (لایه‌های residual با مقدار اولیهٔ صفر؛ depth=1 همان نسخهٔ ۸)، <code>prediction_weight</code>=α، و <code>loss_weighting</code> (fixed، uncertainty، gradnorm، dwa)</td><td>نامزدهای آرشیوی V3–V7 از جست‌وجو حذف شدند؛ مرحلهٔ <code>optimize</code> و <code>lossweights</code> اضافه شد</td><td>آزمون‌ها: depth=2 در شروع دقیقاً همان خروجی depth=1 را می‌دهد</td><td>—</td></tr>
+<tr><td><b>Method7</b></td><td>نسخهٔ نام‌دار <code>autorec_context</code>: دو AutoRec منجمد روی TRAIN که کدشان با یک نگاشت صفر-شروع به z اضافه می‌شود</td><td>optimize: ۱۴ آزمایش تک‌عاملی + ترکیب + ۵ وزن ensemble</td><td>+AR روی ۳ split؛ optimize روی split 2026</td><td>+AR: بدون بهبود (VAL ‎+0.0002). optimize: <span class="good">TEST 0.8999 → 0.8956</span>، MAE 0.7060 → 0.7040، با <code>history_depth=2</code> + <code>history_signal=raw</code> + β=1</td></tr>
+<tr><td>Method5</td><td>—</td><td>optimize: ۱۳ آزمایش + ۳ ترکیب + ۷ وزن لاس (ثابت و تطبیقی)</td><td>optimize روی split 2026</td><td><span class="bad">VAL بهتر شد (‎−0.0049)، TEST بدتر شد (0.8982 → 0.8996)</span>. تغییری پیشنهاد نمی‌شود</td></tr>
+<tr><td>Method1، 2، 3، 4، 6</td><td>—</td><td>فقط scan با نامزدهای همیشگی (ضریب سازوکار، readout، hidden، lr، …)</td><td>هنوز optimize اجرا نشده</td><td>—</td></tr>
+</tbody></table></div>
+<p class="legend">در شکل‌ها، قاب <b>نارنجیِ خط‌چین</b> یعنی جزئی که در نسخهٔ ۱۰ اضافه شده و پیش‌فرضش خاموش است.</p>
+
+<h2>۲. مسیر مشترک همهٔ روش‌ها</h2>
+<p>هر گام آموزش ۲۰٪ (±۱۵٪) از امتیازهای TRAIN را «پرسش» می‌کند و بقیه را تاریخچه. امتیاز هدف هرگز در ورودی خودش نیست. از تاریخچه دو چیز ساخته می‌شود: کد z برای هر کاربر و آیتم (بُعد K، پیش‌فرض ۲۰) و پایهٔ bias. سپس سر مخصوص هر روش و readout پیش‌بینی را می‌سازند.</p>
+<figure><div class="scroll"><svg viewBox="0 0 960 340" role="img" aria-label="Shared pipeline of Methods 1-7: masked TRAIN history feeds the history encoder and bias, a method-specific head and a readout produce the prediction, and the loss is computed only on the masked query ratings." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="120" width="110" height="56" rx="6"/>
+<text class="bt" x="20" y="138">TRAIN ratings</text>
+<text class="bl mono" x="20" y="155">(u, i, r)</text>
+<rect class="bx" x="150" y="120" width="120" height="56" rx="6"/>
+<text class="bt" x="160" y="138">random mask</text>
+<text class="bl mono" x="160" y="155">20% ± 15%</text>
+<rect class="bx" x="300" y="50" width="130" height="50" rx="6"/>
+<text class="bt" x="310" y="68">context ≈80%</text>
+<text class="bl mono" x="310" y="85">history input</text>
+<rect class="bx" x="300" y="200" width="130" height="50" rx="6"/>
+<text class="bt" x="310" y="218">query ≈20%</text>
+<text class="bl mono" x="310" y="235">targets y</text>
+<rect class="bx" x="460" y="10" width="260" height="140" rx="6"/>
+<text class="bt" x="470" y="28">HistoryEncoder (user &amp; item)</text>
+<text class="bl mono" x="470" y="45">Σ(E_val·r + E_mask) / n^0.5</text>
+<text class="bl mono" x="470" y="62">LayerNorm → act</text>
+<text class="bl newt mono" x="470" y="79">+ residual blocks ×(depth−1)</text>
+<text class="bl mono" x="470" y="96">Linear(hidden→K) = z_u, z_i</text>
+<text class="bl mono" x="470" y="113">+ stats skip, × degree gate</text>
+<rect class="bx" x="460" y="170" width="260" height="50" rx="6"/>
+<text class="bt" x="470" y="188">bias base</text>
+<text class="bl mono" x="470" y="205">μ + b_u + b_i (count-shrunk)</text>
+<rect class="bx" x="750" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="760" y="28">method head</text>
+<text class="bl" x="760" y="45">Method1 … Method7</text>
+<text class="bl" x="760" y="62">(diagrams below)</text>
+<rect class="bx" x="750" y="120" width="200" height="66" rx="6"/>
+<text class="bt" x="760" y="138">readout</text>
+<text class="bl mono" x="760" y="155">geometric|coupled|residual</text>
+<text class="bl mono" x="760" y="172">residual: decoder z·D</text>
+<rect class="bx" x="750" y="205" width="200" height="50" rx="6"/>
+<text class="bt" x="760" y="223">prediction ŷ</text>
+<text class="bl mono" x="760" y="240">clamped to [lo, hi]</text>
+<rect class="bx" x="300" y="280" width="650" height="54" rx="6"/>
+<text class="bt" x="310" y="298">loss on query targets</text>
+<text class="bl newt mono" x="310" y="315">L = α·L_pred + β·L_aux + priors   (adaptive: uncertainty | GradNorm | DWA)</text>
+<line class="ar" x1="120" y1="148" x2="148" y2="148" marker-end="url(#ah)"/>
+<line class="ar" x1="270" y1="140" x2="298" y2="80" marker-end="url(#ah)"/>
+<line class="ar" x1="270" y1="158" x2="298" y2="222" marker-end="url(#ah)"/>
+<line class="ar" x1="430" y1="72" x2="458" y2="72" marker-end="url(#ah)"/>
+<line class="ar" x1="430" y1="88" x2="458" y2="190" marker-end="url(#ah)"/>
+<line class="ar" x1="720" y1="55" x2="748" y2="55" marker-end="url(#ah)"/><text class="al" x="734" y="48" text-anchor="middle">z</text>
+<line class="ar" x1="720" y1="195" x2="748" y2="160" marker-end="url(#ah)"/><text class="al" x="732" y="170" text-anchor="middle">base</text>
+<line class="ar" x1="850" y1="100" x2="850" y2="118" marker-end="url(#ah)"/>
+<line class="ar" x1="850" y1="186" x2="850" y2="203" marker-end="url(#ah)"/>
+<line class="ar" x1="850" y1="255" x2="850" y2="278" marker-end="url(#ah)"/><text class="al" x="862" y="270" text-anchor="middle">ŷ</text>
+<line class="ar" x1="365" y1="250" x2="365" y2="278" marker-end="url(#ah)"/><text class="al" x="378" y="268" text-anchor="middle">y</text></svg></div>
+<figcaption>شکل ۰. مسیر مشترک. لاس فقط روی امتیازهای پرسش‌شده حساب می‌شود. <code>slack</code> یعنی فاصلهٔ پایه تا سقف یا کف بازه، که پیش‌بینی را همیشه داخل [lo, hi] نگه می‌دارد.</figcaption></figure>
+
+<h2>۳. شکل هر مدل</h2><p>در همهٔ شکل‌ها <code>dir</code> جدول جهت آزاد هر موجودیت، <code>c</code> شدت تأثیر کد (context_strength)، <code>D</code> جدول decoder و <code>base</code> پایهٔ bias است.</p>
+<h3>Method1 — کرهٔ هدایت‌شده + گام cavity<span class="chip mid">پتانسیل بهبود: متوسط</span></h3>
+<p>جهت هر کاربر/آیتم روی کرهٔ واحد است و کد تاریخچه آن را می‌چرخاند؛ یک گام نیوتنی (cavity) روی ماتریس اطلاعات decoder جهت را اصلاح می‌کند. اندازهٔ اثر (gain) از شعاع‌ها می‌آید و پیش‌بینی هرگز از بازهٔ امتیاز بیرون نمی‌زند.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method1: directions on the unit sphere are steered by the history codes and a cavity step; radii give a bounded gain; prediction is base plus gain times cosine times slack." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">direction q_u</text>
+<text class="bl mono" x="122" y="45">unit(dir_u + c·unit(z_u))</text>
+<text class="bl mono" x="122" y="62">+ tangent step from z_u</text>
+<text class="bl mono" x="122" y="79">+ cavity solve (decoder Gram)</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">radius r_u</text>
+<text class="bl mono" x="370" y="45">√half·softplus(W z_u)</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">direction q_i</text>
+<text class="bl mono" x="122" y="165">unit(dir_i + c·unit(z_i))</text>
+<text class="bl mono" x="122" y="182">+ tangent step from z_i</text>
+<text class="bl mono" x="122" y="199">+ cavity solve (decoder Gram)</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">radius r_i</text>
+<text class="bl mono" x="370" y="165">√half·softplus(W z_i)</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">bounded gain</text>
+<text class="bl mono" x="595" y="85">cos = q_u·q_i</text>
+<text class="bl mono" x="595" y="102">g = σ(log r_u r_i/half</text>
+<text class="bl mono" x="595" y="119">      + b)</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">base + g·cos</text>
+<text class="bl mono" x="825" y="102">  ·slack</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 1. L_aux = بازسازی: r_u·q_u·D_i ≈ باقی‌ماندهٔ امتیاز (و همین از سمت آیتم)</figcaption></figure>
+<h3>Method2 — دو دیدگاه + مسیریاب ریسک<span class="chip mid">پتانسیل بهبود: کم تا متوسط</span></h3>
+<p>دو پیش‌بین مستقل می‌سازد: یکی که فقط کاربر را با تاریخچه‌اش تنظیم می‌کند و یکی که فقط آیتم را. یک MLP کوچک (router) برای هر جفت تصمیم می‌گیرد به کدام بیشتر اعتماد کند.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method2: a user-view expert and an item-view expert, each a bounded spherical predictor, are mixed by a learned risk router gate." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">user view (expert 1)</text>
+<text class="bl mono" x="122" y="45">q_u = unit(dir_u + c·z_u)</text>
+<text class="bl mono" x="122" y="62">q_i = unit(dir_i)</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">gain g1</text>
+<text class="bl mono" x="370" y="45">softplus(W z_u)</text>
+<text class="bl mono" x="370" y="62">× learned item radius</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">item view (expert 2)</text>
+<text class="bl mono" x="122" y="165">p_i = unit(dir_i + c·z_i)</text>
+<text class="bl mono" x="122" y="182">p_u = unit(dir_u)</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">gain g2</text>
+<text class="bl mono" x="370" y="165">softplus(W z_i)</text>
+<text class="bl mono" x="370" y="182">× learned user radius</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">risk router</text>
+<text class="bl mono" x="595" y="85">ŷ1, ŷ2 = base+g·cos·slack</text>
+<text class="bl mono" x="595" y="102">λ = MLP(counts, ŷ1−ŷ2</text>
+<text class="bl mono" x="595" y="119">      , base, …)</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">λ·ŷ1 + (1−λ)·ŷ2</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 2. L_aux = خطای جداگانهٔ هر دو expert (بدون جریمهٔ توافق)</figcaption></figure>
+<h3>Method3 — میدان لگاریتم شعاع با استنتاج Laplace<span class="chip lo">پتانسیل بهبود: کم</span></h3>
+<p>شعاع هر موجودیت یک متغیر نهان است که در هر گام با گرادیان مزدوج (CG) حل می‌شود؛ عدم‌قطعیت آن با انتگرال گاوس–هرمیت در gain وارد می‌شود. در نتایج نسخهٔ ۸ ضعیف‌ترین روش بود.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method3: the log radius of every user and item is a latent field with a prior from the history code, solved by conjugate gradient, and its uncertainty is integrated into the gain." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">direction q_u</text>
+<text class="bl mono" x="122" y="45">unit(dir_u)</text>
+<text class="bl mono" x="122" y="62">(option: + c·z_u)</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">log-radius δ_u</text>
+<text class="bl mono" x="370" y="45">prior = B·tanh(W z_u)</text>
+<text class="bl mono" x="370" y="62">δ solved by CG</text>
+<text class="bl mono" x="370" y="79">(Gauss–Newton step)</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">direction q_i</text>
+<text class="bl mono" x="122" y="165">unit(dir_i)</text>
+<text class="bl mono" x="122" y="182">(option: + c·z_i)</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">log-radius δ_i</text>
+<text class="bl mono" x="370" y="165">prior = B·tanh(W z_i)</text>
+<text class="bl mono" x="370" y="182">δ solved by CG</text>
+<text class="bl mono" x="370" y="199">(Gauss–Newton step)</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">Laplace gain</text>
+<text class="bl mono" x="595" y="85">ℓ = log r0_u r0_i/half</text>
+<text class="bl mono" x="595" y="102">    + δ_u + δ_i</text>
+<text class="bl mono" x="595" y="119">E[σ(ℓ)] Gauss–Hermite</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">base + gain</text>
+<text class="bl mono" x="825" y="102">  ·cos·slack</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 3. L_aux = بازسازی z·D + precision·(δ − prior)²</figcaption></figure>
+<h3>Method4 — گشتاورهای علامت‌دار<span class="chip mid">پتانسیل بهبود: کم تا متوسط</span></h3>
+<p>به‌جای یک باقی‌ماندهٔ علامت‌دار، دو گشتاور مثبت و منفی جدا مدل می‌شوند (هر کدام با نیمی از ابعاد جهت و شعاع خودش) و سپس روی بازهٔ مجاز تصویر می‌شوند.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method4: separate positive and negative moments, each from its own half of the direction and its own radius, are projected to the valid range and combined." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">split directions</text>
+<text class="bl mono" x="122" y="45">q_u = dir_u + c·z_u</text>
+<text class="bl mono" x="122" y="62">[:K/2] → positive</text>
+<text class="bl mono" x="122" y="79">[K/2:] → negative</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">signed radii r_u±</text>
+<text class="bl mono" x="370" y="45">prior: residual moments</text>
+<text class="bl mono" x="370" y="62">shift = B·tanh(W z_u)</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">split directions</text>
+<text class="bl mono" x="122" y="165">q_i = dir_i + c·z_i</text>
+<text class="bl mono" x="122" y="182">[:K/2] → positive</text>
+<text class="bl mono" x="122" y="199">[K/2:] → negative</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">signed radii r_i±</text>
+<text class="bl mono" x="370" y="165">prior: residual moments</text>
+<text class="bl mono" x="370" y="182">shift = B·tanh(W z_i)</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">signed moments</text>
+<text class="bl mono" x="595" y="85">m+ = (hi−base)g+(1+c+)/2</text>
+<text class="bl mono" x="595" y="102">m− = (base−lo)g−(1+c−)/2</text>
+<text class="bl mono" x="595" y="119">+ refine, projection</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">base + m+ − m−</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 4. L_aux = تطبیق گشتاور با (y−base)⁺ و (base−y)⁺ + بازسازی + prior روی shift</figcaption></figure>
+<h3>Method5 — پسین گاوسی دوخطی (probit)<span class="chip mid">پتانسیل بهبود: متوسط</span></h3>
+<p>decoderها با حل بسته (ridge) از روی کدهای تاریخچه به دست می‌آیند؛ واریانس پسین با نمونه‌های CG تخمین زده می‌شود و پیش‌بینی با لینک probit داخل بازه می‌ماند. در اجرای optimize، best_epoch فقط ۵ تا ۲۰ بود: خیلی زود بیش‌برازش می‌کند.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method5: decoders are closed-form ridge solutions given the history codes, posterior variance comes from conjugate-gradient samples, and a probit link maps mean and variance to a rating." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">ridge decoders</text>
+<text class="bl mono" x="122" y="45">d_i = solve(ZᵀZ/σ² + λI,</text>
+<text class="bl mono" x="122" y="62">          Zᵀy/σ² + λ·D_i)</text>
+<text class="bl mono" x="122" y="79">alternate z ⟷ d steps</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">posterior samples</text>
+<text class="bl mono" x="370" y="45">CG draws, joint Gaussian</text>
+<text class="bl mono" x="370" y="62">corr(code, decoder) = ρ</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">ridge decoders</text>
+<text class="bl mono" x="122" y="165">d_u = solve(ZᵀZ/σ² + λI,</text>
+<text class="bl mono" x="122" y="182">          Zᵀy/σ² + λ·D_u)</text>
+<text class="bl mono" x="122" y="199">alternate z ⟷ d steps</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">posterior samples</text>
+<text class="bl mono" x="370" y="165">CG draws, joint Gaussian</text>
+<text class="bl mono" x="370" y="182">corr(code, decoder) = ρ</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">probit readout</text>
+<text class="bl mono" x="595" y="85">m = z·d, v = Var(z·d)</text>
+<text class="bl mono" x="595" y="102">s = m / √(T² + v)</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">lo + w·Φ(Φ⁻¹(p)</text>
+<text class="bl mono" x="825" y="102">      + s)</text>
+<text class="bl mono" x="825" y="119">2 views, σ(mix)</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 5. L_aux = بازسازی z·d + prior روی decoderها</figcaption></figure>
+<h3>Method6 — دو دیدگاه زاویه‌ای + انتقال توزیع (transport)<span class="chip hi">پتانسیل بهبود: متوسط تا زیاد</span></h3>
+<p>شبیه Method2 دو دیدگاه دارد، ولی شعاع‌ها به decoder گره خورده‌اند و یک نگاشت یکنواخت آموخته‌شده (transport) توزیع cosine را به توزیع باقی‌ماندهٔ امتیاز در هر گروه (کم‌داده/پرداده) منتقل می‌کند. روی ML-1M هم‌تراز Method7 بود و هنوز در سقف epoch بهتر می‌شد.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method6: two angular views whose radii are coupled to the decoders; a learned monotone transport maps each cosine to a residual per reference group." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">view 1 directions</text>
+<text class="bl mono" x="122" y="45">q_u = unit(dir_u + c·z_u)</text>
+<text class="bl mono" x="122" y="62">q_i = unit(dir_i + c·D_i)</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">coupled radii</text>
+<text class="bl mono" x="370" y="45">r = √half·tanh(‖z‖/T)</text>
+<text class="bl mono" x="370" y="62">η·decoder + (1−η)·free</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">view 2 directions</text>
+<text class="bl mono" x="122" y="165">p_i = unit(dir_i + c·z_i)</text>
+<text class="bl mono" x="122" y="182">p_u = unit(dir_u + c·D_u)</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">coupled radii</text>
+<text class="bl mono" x="370" y="165">r = √half·tanh(‖z‖/T)</text>
+<text class="bl mono" x="370" y="182">η·decoder + (1−η)·free</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">angular transport</text>
+<text class="bl mono" x="595" y="85">monotone map cos → res</text>
+<text class="bl mono" x="595" y="102">per group: degree ×</text>
+<text class="bl mono" x="595" y="119">  base × gain bins</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">prediction</text>
+<text class="bl mono" x="825" y="85">σ(m)·ŷ1 +</text>
+<text class="bl mono" x="825" y="102">(1−σ(m))·ŷ2</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 6. L_aux = بازسازی + جریمهٔ توازن transport</figcaption></figure>
+<h3>Method7 — ensemble از اعضای کروی کران‌دار + readout باقی‌مانده<span class="chip hi">پتانسیل بهبود: زیاد (مدل اصلی)</span></h3>
+<p>سه عضو مستقل دارد؛ هر عضو از ۱۳ آمارهٔ تاریخچه (تعداد، میانگین، انحراف، min/max، زمان، هیستوگرام ۵تایی) به‌علاوهٔ کد هویت z (خروجی HistoryEncoder) یک جهت روی کره و یک شعاع می‌سازد. readout باقی‌مانده پیش‌بینی را روی یک decoder (z·D) لنگر می‌اندازد و پیش‌بینی هندسی فقط اصلاح کران‌دار آن است. در optimize، عوض کردن readout به geometric آن را ‎+0.055 بدتر کرد؛ یعنی بخش بزرگی از قدرت Method7 از همین مسیر decoder می‌آید.</p>
+<figure><div class="scroll"><svg viewBox="0 0 970 230" role="img" aria-label="Method7: three ensemble members, each a bounded spherical predictor driven by 13 history statistics plus the identity code, are combined through a residual readout anchored on a decoder of the history codes and averaged." direction="ltr"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker></defs><rect class="bx" x="10" y="20" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="38">z_u</text>
+<text class="bl" x="20" y="55">user</text>
+<text class="bl" x="20" y="72">code</text>
+<rect class="bx" x="10" y="140" width="80" height="70" rx="6"/>
+<text class="bt" x="20" y="158">z_i</text>
+<text class="bl" x="20" y="175">item</text>
+<text class="bl" x="20" y="192">code</text>
+<rect class="bx" x="112" y="10" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="28">member encoder ×3</text>
+<text class="bl mono" x="122" y="45">x_u = 13 stats ⊕ R·z_u</text>
+<text class="bl mono" x="122" y="62">MLP(13+K→hidden→K+1)</text>
+<text class="bl mono" x="122" y="79">feature dropout 0.3</text>
+<rect class="bx" x="360" y="10" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="28">direction, radius</text>
+<text class="bl mono" x="370" y="45">q_u = unit(dir_u+.35·c)</text>
+<text class="bl mono" x="370" y="62">r_u = √half·σ(c_K)</text>
+<rect class="bx" x="112" y="130" width="225" height="90" rx="6"/>
+<text class="bt" x="122" y="148">member encoder ×3</text>
+<text class="bl mono" x="122" y="165">x_i = 13 stats ⊕ R·z_i</text>
+<text class="bl mono" x="122" y="182">MLP(13+K→hidden→K+1)</text>
+<text class="bl mono" x="122" y="199">feature dropout 0.3</text>
+<rect class="bx" x="360" y="130" width="200" height="90" rx="6"/>
+<text class="bt" x="370" y="148">direction, radius</text>
+<text class="bl mono" x="370" y="165">q_i = unit(dir_i+.35·c)</text>
+<text class="bl mono" x="370" y="182">r_i = √half·σ(c_K)</text>
+<rect class="bx" x="585" y="50" width="205" height="130" rx="6"/>
+<text class="bt" x="595" y="68">member m (×3)</text>
+<text class="bl mono" x="595" y="85">a = σ(t)·r_u r_i/half</text>
+<text class="bl mono" x="595" y="102">    ·support</text>
+<text class="bl mono" x="595" y="119">ŷm = base_m+a·cos·slack</text>
+<rect class="bx" x="815" y="50" width="145" height="130" rx="6"/>
+<text class="bt" x="825" y="68">residual readout</text>
+<text class="bl mono" x="825" y="85">dec = base+w·½(</text>
+<text class="bl mono" x="825" y="102"> z_u·D_i + z_i·D_u)</text>
+<text class="bl mono" x="825" y="119">ŷ = mean_m[dec+</text>
+<text class="bl mono" x="825" y="136"> g·slack·tanh(Δm)]</text>
+<line class="ar" x1="90" y1="55" x2="110" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="55" x2="358" y2="55" marker-end="url(#ah)"/>
+<line class="ar" x1="90" y1="175" x2="110" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="337" y1="175" x2="358" y2="175" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="55" x2="583" y2="95" marker-end="url(#ah)"/>
+<line class="ar" x1="560" y1="175" x2="583" y2="135" marker-end="url(#ah)"/>
+<line class="ar" x1="790" y1="115" x2="813" y2="115" marker-end="url(#ah)"/></svg></div>
+<figcaption>شکل 7. L = (1−β)·Σ w_m·MSE_m + β·MSE(میانگین) + prior روی bias و وزن‌ها (β = ensemble_mean_weight، پیش‌فرض 0.5)</figcaption></figure>
+<h2>۴. چرا هنوز به 0.8767 نرسیده‌ایم</h2>
+<p>عدد 0.8767 ± 0.0089 میانگین ۲۰ split تصادفی 90/10 است. اعدادی که تا حالا واقعاً اندازه گرفته‌ایم:</p>
+<div class="tablewrap"><table>
+<thead><tr><th>مدل</th><th>پروتکل</th><th>دادهٔ آموزش</th><th class="num">TEST RMSE</th><th>منبع</th></tr></thead><tbody>
+<tr><td>AEMC-NE (مقاله)</td><td>90/10، ۲۰ split</td><td>≈۹۰٪</td><td class="num">0.8767</td><td>جدول ۲ مقاله</td></tr>
+<tr><td>AEMC-NE (بازتولید ما)</td><td><code>aemc-paper</code> + refit، ۱ split</td><td>≈۸۹.۵٪</td><td class="num">0.8803</td><td>اجرای کنترلی v10</td></tr>
+<tr><td>AutoRec (بازتولید ما)</td><td><code>aemc-paper</code> + refit، ۱ split</td><td>≈۸۹.۵٪</td><td class="num">0.8893</td><td>اجرای کنترلی v10</td></tr>
+<tr><td>Method7 (اصلی، سقف ۶۰ epoch)</td><td><code>aemc-paper</code> + refit، ۱ split</td><td>≈۸۹.۵٪</td><td class="num">0.9007</td><td>اجرای کنترلی v10</td></tr>
+<tr><td>Method7 (بهینه‌شده)</td><td>common، ۱ split</td><td>۸۰٪</td><td class="num">0.8956</td><td>optimize، split 2026</td></tr>
+<tr><td>AutoRec</td><td>common، ۱ split</td><td>۸۰٪</td><td class="num">0.8966</td><td>همان split</td></tr>
+</tbody></table></div>
+<ol>
+<li><b>پروتکل.</b> با ۹۰٪ داده به‌جای ۸۰٪، رقبا در اجرای ما ۰.۰۰۵ تا ۰.۰۱ بهتر شدند. بخشی از فاصله با 0.8767 فقط همین است و با <code>--protocol aemc-paper --include-refit</code> مقایسه‌پذیر می‌شود.</li>
+<li><b>بودجه.</b> Method7 در اجرای light در epoch 135 از 150 بهترین بود و در اجرای aemc-paper سقف ۶۰ epoch داشت؛ یعنی هنوز در حال بهبود بود. اجرای paper (۲۵۰×۳) لازم است.</li>
+<li><b>ظرفیت.</b> روی پروتکل یکسان، Method7 اصلی حدود ۰.۰۲ از AEMC-NE عقب بود. AutoRec و AEMC-NE کل بردار امتیازهای هر آیتم را به ۵۰۰ نورون می‌برند، ولی مسیر decoder در Method7 از گلوگاه K=20 عبور می‌کند. تغییرهای کوچک تنظیمات (۰.۰۰۴) این فاصله را نمی‌بندند؛ پیشنهادهای ۱ تا ۳ بخش بعد مستقیماً همین را هدف گرفته‌اند.</li>
+</ol>
+
+<h2>۵. پیشنهادها برای بهبود (با تمرکز بر Method7)</h2>
+<p>ترتیب بر اساس اثر احتمالی است. «اثر احتمالی» حدس من است، نه نتیجهٔ اندازه‌گیری، و هر کدام باید فقط با VALIDATION انتخاب شود. هیچ‌کدام ایدهٔ اصلی Method7 (ensemble اعضای کروی کران‌دار با readout باقی‌مانده) را حذف نمی‌کند.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>#</th><th>پیشنهاد</th><th>چرا</th><th>در کد هست؟</th></tr></thead><tbody>
+<tr><td>1</td><td><b>decoder پهن</b> (<code>wide_context_readout=True</code>) با hidden برابر ۲۵۶ یا ۵۱۲</td><td>decoder به‌جای کد ۲۰بعدی از لایهٔ پنهان کامل استفاده می‌کند؛ این همان ظرفیتی است که AutoRec دارد و Method7 ندارد</td><td>گزینه هست، ولی در optimize آزموده نشده</td></tr>
+<tr><td>2</td><td><b>بودجهٔ کامل + refit</b> روی پروتکل مقاله</td><td>Method7 در سقف epoch هنوز بهتر می‌شد؛ refit حدود ۰.۰۰۳ تا ۰.۰۰۴ به رقبا کمک کرد</td><td>هست (<code>--profile paper --include-refit</code>)</td></tr>
+<tr><td>3</td><td><b>نسبت ماسک</b> (<code>mask_fraction</code>: 0.1، 0.3، 0.4)</td><td>شدت «denoising» را تعیین می‌کند (مثل dropout ورودی در CDAE و AutoRec)؛ تا حالا ثابت 0.2 بوده</td><td>گزینه هست، ولی در optimize نیست</td></tr>
+<tr><td>4</td><td>تعداد اعضای ensemble از ۳ به ۵</td><td>واریانس اعضا (کسینوس گرادیان منفی) نشان می‌دهد اعضا متنوع‌اند؛ معمولاً کمی RMSE را پایین می‌آورد</td><td>گزینه هست (<code>ensemble_members</code>)</td></tr>
+<tr><td>5</td><td>میانگین وزن‌ها در طول آموزش (EMA/SWA)</td><td>بدون تغییر مدل، معمولاً نوسان انتخاب epoch را کم می‌کند</td><td>نیست؛ باید اضافه شود</td></tr>
+<tr><td>6</td><td>تثبیت تغییر optimize: encoder دولایه + سیگنال raw</td><td>تنها تغییری که روی TEST هم بهبود داد</td><td>هست؛ از راه <code>--optimized-configs</code></td></tr>
+<tr><td>7</td><td>کنترل ترکیب <code>--blend-methods AutoRec,Method7</code></td><td>در مقاله فقط به‌عنوان «ensemble» جدا گزارش شود، نه به‌جای Method7</td><td>هست</td></tr>
+</tbody></table></div>
+<p>برای سایر مدل‌ها:</p>
+<ul>
+<li><b>Method6</b> روی ML-1M هم‌تراز Method7 بود و هنوز کم‌آموزش بود. دومین نامزد است؛ ارزش دارد optimize روی آن اجرا شود.</li>
+<li><b>Method5</b> خیلی زود بیش‌برازش می‌کند (best_epoch بین ۵ و ۲۰). lr کمتر برای encoder، dropout، یا <code>posterior_precision</code> بزرگ‌تر را امتحان کنید.</li>
+<li><b>Method1 و Method2</b> نزدیک AutoRec بودند. Method2 کند است و مزیت دقت ندارد.</li>
+<li><b>Method3 و Method4</b> ضعیف‌ترند. یا به پیوست بروند یا فقط در Ablation بیایند.</li>
+</ul>
+
+<h2>۶. معیارها و پروتکل‌های رقبا که اضافه شد</h2>
+<div class="tablewrap"><table>
+<thead><tr><th>مقاله</th><th>معیار یا آزمایش</th><th>وضعیت در کد</th></tr></thead><tbody>
+<tr><td>AEMC-NE</td><td>RMSE (جدول ۲ و ۳)</td><td>بود؛ مقایسه در <code>PAPER_REFERENCE_COMPARISON.csv</code></td></tr>
+<tr><td>AEMC-NE</td><td>NDCG@1/5/10/50 روی آیتم‌های امتیازخوردهٔ TEST (پیوست E، جدول ۷)</td><td>معیار بود؛ <b>جدید:</b> عدد مقاله کنار عدد ما در <code>PAPER_REFERENCE_OTHER_METRICS.csv</code></td></tr>
+<tr><td>AEMC-NE</td><td>MCAR در برابر MNAR (پیوست F، جدول ۸)</td><td><b>جدید:</b> <code>--protocol aemc-mcar</code> و <code>--protocol aemc-mnar</code></td></tr>
+<tr><td>AEMC-NE</td><td>زمان اجرا (جدول ۶)</td><td>بود (<code>train sec</code> در جدول مقاله)</td></tr>
+<tr><td>MBMF</td><td>RMSE، MAE، F1 با آستانهٔ میانگین هر کاربر</td><td>معیار بود؛ <b>جدید:</b> عدد مقاله برای MAE و F1</td></tr>
+<tr><td>AutoRec</td><td>RMSE</td><td>بود</td></tr>
+</tbody></table></div>
+<h3>MNAR دقیقاً چیست</h3>
+<p>در پیوست F مقاله، هر امتیاز با احتمالی «گم» می‌شود و امتیازهای گم‌شده TEST هستند. در <b>MCAR</b> این احتمال برای همه ۰.۱۰ است. در <b>MNAR</b> امتیازهای بالاتر بیشتر گم می‌شوند: <code>p(r) = sigmoid(r) − 0.15</code>. برای امتیاز ۱ تا ۵ این یعنی 0.58، 0.73، 0.80، 0.83 و 0.84. پس فقط حدود ۲۰٪ داده برای آموزش می‌ماند و TEST به سمت امتیازهای بالا کج است. مقاله یک بار اجرا کرده است. پیاده‌سازی ما از ۵٪ امتیازهای دیده‌شده برای VALIDATION استفاده می‌کند (مثل تنظیم ۵٪ در جدول ۲ مقاله)، چون مقاله دربارهٔ VALIDATION در این آزمایش چیزی نمی‌گوید.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>داده</th><th>سازوکار</th><th class="num">AutoRec (مقاله)</th><th class="num">AEMC-NE (مقاله)</th></tr></thead><tbody>
+<tr><td>ML-100K</td><td>MCAR</td><td class="num">0.886</td><td class="num">0.878</td></tr>
+<tr><td>ML-100K</td><td>MNAR</td><td class="num">0.988</td><td class="num">0.920</td></tr>
+<tr><td>ML-1M</td><td>MCAR</td><td class="num">0.828</td><td class="num">0.825</td></tr>
+<tr><td>ML-1M</td><td>MNAR</td><td class="num">0.902</td><td class="num">0.853</td></tr>
+<tr><td>ML-10M</td><td>MCAR</td><td class="num">0.780</td><td class="num">0.773</td></tr>
+<tr><td>ML-10M</td><td>MNAR</td><td class="num">0.830</td><td class="num">0.815</td></tr>
+</tbody></table></div>
+<h3>اولین اجرای ما با <code>aemc-mnar</code></h3>
+<p>ML-100K، split 2026، یک seed، بودجهٔ light روی CPU، ۲ پیکربندی برای هر روش. با قاعدهٔ مقاله، ۸۰٬۱۹۴ امتیاز (۸۰٪) گم و TEST شدند. ۱۸٬۸۱۶ امتیاز برای آموزش و ۹۹۰ برای VALIDATION ماند.</p>
+<div class="tablewrap"><table>
+<thead><tr><th>مدل</th><th class="num">TEST RMSE (ما)</th><th class="num">TEST MAE (ما)</th><th class="num">عدد مقاله (MNAR)</th></tr></thead><tbody>
+<tr><td><b>Method7</b></td><td class="num"><b>1.0017</b></td><td class="num">0.8119</td><td class="num">—</td></tr>
+<tr><td>AEMC-NE</td><td class="num">1.0345</td><td class="num">0.8290</td><td class="num">0.920</td></tr>
+<tr><td>AutoRec</td><td class="num">1.0362</td><td class="num">0.8309</td><td class="num">0.988</td></tr>
+</tbody></table></div>
+<ul>
+<li>در این شرایط سخت (دادهٔ کم و TEST کج به سمت امتیاز بالا)، Method7 از هر دو رقیب حدود ۰.۰۳ بهتر بود. این از یک split است و باید با چند split تأیید شود، ولی نشانهٔ خوبی برای پایداری Method7 است.</li>
+<li>اعداد ما از عدد مقاله بدترند، به‌ویژه برای AEMC-NE (‎+0.11). دلیل احتمالی: مقاله نمی‌گوید VALIDATION را از کجا برداشته است. VALIDATION ما از امتیازهای دیده‌شده است که به سمت امتیاز پایین کج‌اند، پس انتخاب epoch و λ با توزیع TEST هم‌خوان نیست. این ابهام پروتکل است و باید در مقاله صریح نوشته شود.</li>
+</ul>
+
+<p class="k">فرمان اجرا (هر سازوکار یک پوشهٔ خروجی جدا؛ MNAR فقط برای MovieLens تعریف شده):</p>
+<p><code>python paper_v10.py --stage develop --profile paper --protocol aemc-mnar --datasets ml-1m --methods AutoRec,AEMC-NE,Method7 --output ./results_v10/mnar_ml1m --device cuda</code></p>
+</main></body></html>
