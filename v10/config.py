@@ -24,7 +24,8 @@ def implementation_signature():
     root = Path(__file__).resolve().parents[1]
     # v10 is self-contained: archived controls are frozen JSON, not old packages.
     dependencies = [root / "configs/historical_incumbents.json", root / "vendor_method10/method10.py",
-                    root / "configs/validated_candidates.json", root / "configs/frozen_legacy_controls.json"]
+                    root / "configs/validated_candidates.json", root / "configs/frozen_legacy_controls.json",
+                    root / "configs/v100x_validation_controls.json"]
     for path in dependencies:
         digest.update(str(path.relative_to(root)).encode())
         digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
@@ -173,6 +174,7 @@ class ModelConfig:
     probability_rps_weight: float = 0.05
     adaptive_readout: bool = True
     readout_gate_prior: float = 0.001
+    support_readout_strength: float = 0.0
     calibrate_geometry: bool = True
     continuous_response: bool = True
     gradient_diagnostics: bool = False
@@ -243,6 +245,8 @@ class ModelConfig:
             raise ValueError("Invalid posterior inference configuration")
         if not 0<self.posterior_solver_tolerance<1 or not 0<=self.ensemble_mean_weight<=1:
             raise ValueError("Invalid solver tolerance or mean loss weight")
+        if not 0 <= self.support_readout_strength <= 1:
+            raise ValueError("support_readout_strength must be in [0,1]")
         if self.moment_projection_weight <= 0:
             raise ValueError("moment_projection_weight must be strictly positive")
         if self.moment_projection_mode not in ("metric", "mean-priority"):
@@ -439,7 +443,7 @@ class StudyConfig:
             raise ValueError("Invalid AEMC element skip")
         if self.artifact_policy not in ("selected", "all"):
             raise ValueError("artifact_policy must be selected or all")
-        if self.search_profile not in ("development", "comprehensive"):
+        if self.search_profile not in ("development", "comprehensive", "paper-replay"):
             raise ValueError("Unknown search profile")
         if self.ablation_set not in ("core", "full"):
             raise ValueError("ablation_set must be core or full")

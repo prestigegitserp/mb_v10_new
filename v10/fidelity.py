@@ -74,6 +74,7 @@ def write_ledger(folder,cfg):
         elif method in ('MF','BiasMF'):operative=asdict(cfg.biasmf)
         else:operative=dict(checkpoint_policy=cfg.v8.mbmf_checkpoint_policy,optimizer=cfg.v8.mbmf_optimizer,max_epochs=cfg.core_config.paper.max_epochs)
         rows.append(dict(method=method,dataset=cfg.data.dataset,protocol=cfg.v8.protocol,
+            search_profile=cfg.v8.search_profile,
             cold_start_policy="fixed rating 3 on unseen user/item" if method=="AutoRec" else "see implementation",
             operative_config_json=json.dumps(operative,sort_keys=True),
             train_fraction=cfg.data.train_fraction,validation_fraction=cfg.data.val_fraction,test_fraction=cfg.data.test_fraction,
@@ -86,7 +87,9 @@ def write_ledger(folder,cfg):
         status='Protocol settings alone do not establish reproduction; compare multi-split test distributions and official code',
         official_synthetic_forward_audited=True,
         official_supplement='docs/v6_evidence/AEMC_SUPPLEMENT_AUDIT.json',
-        aemc_unverified_details=['MovieLens-specific activations','Initialization','Item minibatch size and optimizer update count'],
+        aemc_unverified_details=['MovieLens-specific activations', 'Initialization', 'Optimizer learning rates',
+                                 'Item minibatch size and optimizer update count', 'Training size after tuning',
+                                 'Exact split assignments and model seeds'],
         method7_probability_fitting=cfg.v8.models['Method7'].probability_fit,
         model7_point_only_has_no_extra_calibration_data=not cfg.v8.models['Method7'].probability_fit,
         autorec_ml100k_reproduced_elsewhere=dict(source=PAPERS['AEMC-NE']['source'],location='Table 2',mean=.8818,sd=.0082,splits=20),rows=rows),indent=2))

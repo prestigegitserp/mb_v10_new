@@ -13,8 +13,8 @@ def transfer_winners(winners, split_seeds):
     The search runs on the first outer split only. Its validation winner for each
     method is frozen and evaluated, unchanged, on every requested outer split.
     Rows added here carry ``transferred_from_split``. Selection never sees TEST,
-    and no split's own validation data is reused for another split's choice
-    (common practice in AutoRec/AEMC-NE evaluations; disclosed in the report).
+    and the transfer is marked explicitly. Random splits can overlap, so the
+    screening data can contain ratings held out in a later split.
     """
     import pandas as pd
     searched = sorted(set(int(s) for s in winners.split_seed))

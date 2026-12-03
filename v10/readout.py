@@ -27,7 +27,7 @@ def reliability(model, history, users, items, base, geometric, decoder):
     return 2*torch.sigmoid(features @ model.readout_reliability)
 
 
-def context_mean(model, history, state, users, items, geometric):
+def _unadjusted_mean(model, history, state, users, items, geometric):
     cfg = model.cfg
     base = point_baseline(model,history,users,items)
     scale = model.geometry_scale
@@ -64,3 +64,27 @@ def context_mean(model, history, state, users, items, geometric):
     coupled=((1-gate)*geometric+gate*decoder).clamp(model.lo,model.hi)
     return anchor+scale*(coupled-anchor), dict(context_readout_gate=gate,
                             decoder_mean=decoder,readout_reliability=gain)
+
+
+def context_mean(model, history, state, users, items, geometric):
+    mean, diagnostics = _unadjusted_mean(model, history, state, users, items, geometric)
+    strength = model.cfg.support_readout_strength
+    if not strength:
+        return mean, diagnostics
+
+    # Counts and rating statistics come from the same masked history used by
+    # the encoders. Use each ensemble member's own prediction as a feature.
+    cu = history.user_counts[users]
+    ci = history.item_counts[items]
+    tau = model.cfg.readout_count_tau
+    su = cu / (cu + tau)
+    si = ci / (ci + tau)
+    position = (mean - model.mid) / model.half
+    weights = model.support_readout
+    offset = (weights[0] + weights[1] * su + weights[2] * si
+              + weights[3] * su * si + weights[4] * history.user_features[users, 1]
+              + weights[5] * history.item_features[items, 1])
+    adjustment = strength * torch.tanh(offset + position.detach() * (weights[6] + weights[7] * si))
+    slack = torch.where(adjustment >= 0, model.hi - mean, mean - model.lo)
+    correction = adjustment * slack
+    return mean + correction, {**diagnostics, 'support_readout_shift': correction}

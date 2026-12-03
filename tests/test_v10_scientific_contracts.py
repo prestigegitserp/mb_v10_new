@@ -14,6 +14,24 @@ from v10.protocol import validation_roles
 from v10.training import train_v8
 
 
+def test_support_readout_starts_at_identity_and_learns_bounded_shift():
+    torch.set_num_threads(1)
+    data = tiny_data()
+    original = instantiate(data, small('Method7'), 23)
+    adjusted = instantiate(data, small('Method7', support_readout_strength=.2), 23)
+    u, i = data.val_users, data.val_items
+    original.eval()
+    adjusted.eval()
+    before = original.predict_raw_pairs(data, u, i).detach()
+    torch.testing.assert_close(adjusted.predict_raw_pairs(data, u, i), before, atol=0, rtol=0)
+    adjusted.predict_raw_pairs(data, u, i).mean().backward()
+    assert adjusted.support_readout.grad.abs().sum() > 0
+    with torch.no_grad():
+        adjusted.support_readout[0] = 100.
+        after = adjusted.predict_raw_pairs(data, u, i)
+    assert torch.all(after > before) and after.max() <= data.rating_max
+
+
 @pytest.mark.parametrize('method',[f'Method{i}' for i in range(1,8)])
 def test_training_ignores_test_and_calibration_preserves_bounds(method,tmp_path):
     torch.set_num_threads(1)

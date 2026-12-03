@@ -5,8 +5,31 @@ import itertools
 from dataclasses import fields, replace
 
 
+def paper_replay_jobs(base):
+    """Independent published penalty grids, with optimizer assumptions recorded."""
+    jobs = {}
+    for method in base.methods:
+        if method == 'AEMC-NE':
+            penalties = (.01, .1, 1., 10., 50., 100., 200., 500.)
+            for main, element in itertools.product(penalties, repeat=2):
+                cfg = copy.deepcopy(base)
+                cfg.methods, cfg.validation_only = (method,), True
+                cfg.aemcne.lambda_main, cfg.aemcne.lambda_element = main, element
+                jobs[f'replay_l2={main:g},{element:g}__{method}'] = cfg
+        elif method == 'AutoRec':
+            for penalty in (.001, .01, .1, 1., 100., 1000.):
+                cfg = copy.deepcopy(base)
+                cfg.methods, cfg.validation_only = (method,), True
+                cfg.autorec.lambda_l2 = penalty
+                jobs[f'replay_l2={penalty:g}__{method}'] = cfg
+    return jobs
+
+
 def build_jobs(pub, base, ks, mode="hybrid"):
     """Curated development or comprehensive search, never historical test selection."""
+    if base.v8.search_profile == 'paper-replay':
+        return paper_replay_jobs(base)
+    from .candidates import archived_controls, archived_model, audited_trials
     from .config import ModelConfig
     from .lineage import historical_records
     from v10.core9.selection import fingerprint_config
@@ -44,6 +67,7 @@ def build_jobs(pub, base, ks, mode="hybrid"):
     # V7 release defaults, frozen as JSON. Only entries that ran on the current
     # (V7/V8) implementation are retained; archived V3/V4/V5.2 wrappers are not bundled.
     incumbents=frozen_controls("v7")
+    controls = archived_controls(base.data.dataset)
     for method in base.methods:
         if method not in base.v8.models:
             c = copy.deepcopy(base); c.methods = (method,); insert("default__" + method, c)
@@ -54,6 +78,14 @@ def build_jobs(pub, base, ks, mode="hybrid"):
         joint_rng=random.Random(int.from_bytes(hashlib.sha256(
             f'{base.v8.search_seed}:{method}'.encode()).digest()[:8],'little'))
         model_trial(method, "default", copy.deepcopy(original))
+        anchor = original
+        if method in controls:
+            control = controls[method]
+            anchor = archived_model(original, control)
+            source_tag = control['source_tag'].split('__')[0]
+            model_trial(method, 'v100x_' + source_tag, anchor)
+        for rank, (name, variant) in enumerate(audited_trials(base.data.dataset, anchor)):
+            model_trial(method, f'v104_{rank}_{name}', variant)
         record = (base.v8.optimized_models or {}).get(method)
         if record:
             # Configuration found by the `optimize` stage on a screening split.
@@ -151,9 +183,18 @@ def build_jobs(pub, base, ks, mode="hybrid"):
                 model_trial(method,"autorec_context",replace(original,autorec_context=True))
 
     if "Method8" in base.methods:
-        for name,value in (("lr",.0003),("lr",.003),("hidden_dim",64),("hidden_dim",256)):
-            c=copy.deepcopy(base);c.methods=("Method8",);c.v8.method8[name]=value
-            insert(f"original_optimizer_{name}={value}__Method8",c)
+        widths = (128, 256) if base.data.dataset == 'ml-1m' else (64, 128)
+        controls8 = (('incumbent_lr', dict(lr=.003)),
+                     ('compact_decoder', dict(lr=.003, hidden_dim=widths[0], decoder_dim=64)),
+                     ('wide_decoder', dict(lr=.001, hidden_dim=widths[1], decoder_dim=128)),
+                     ('regularized', dict(lr=.003, weight_decay=1e-5)),
+                     ('radius_temperature', dict(lr=.003, radius_temperature=.5)),
+                     ('lower_lr', dict(lr=.0003)))
+        for name, changes in controls8:
+            c = copy.deepcopy(base)
+            c.methods = ('Method8',)
+            c.v8.method8.update(changes)
+            insert(f'v104_{name}__Method8', c)
     modern_base = copy.deepcopy(base)
     modern_base.v8.search_jobs_per_method = 0
     modern_base.methods=tuple(m for m in modern_base.methods if m!="Method8")
@@ -164,8 +205,15 @@ def build_jobs(pub, base, ks, mode="hybrid"):
             if base.v8.search_profile == "comprehensive" else {})
     # Put useful baseline diversity before comprehensive enumeration so a
     # bounded search never spends its budget on weak L2 settings alone.
-    for method, attr in (("MF","biasmf"),("BiasMF","biasmf")):
+    for method in ('MF', 'BiasMF'):
         if method not in base.methods: continue
+        batch = 32768 if base.data.dataset in ('ml-1m', 'ml-10m') else 8192
+        for lr, factor_l2 in ((.01, .02), (.01, .08), (.004, .02), (.004, .005)):
+            c = copy.deepcopy(base)
+            c.methods = (method,)
+            c.biasmf.lr, c.biasmf.batch_size, c.biasmf.weight_decay = lr, batch, 0.
+            c.biasmf.factor_l2, c.biasmf.bias_l2 = factor_l2, .005
+            insert(f'v104_observed_l2={factor_l2:g},lr={lr:g}__{method}', c)
         for lr, decay in ((.003,1e-4),(.01,1e-4),(.003,.001),(.01,.001),(.001,.001),(.003,.01)):
             c=copy.deepcopy(base);c.methods=(method,)
             c.biasmf.lr,c.biasmf.weight_decay=lr,decay
@@ -179,27 +227,34 @@ def build_jobs(pub, base, ks, mode="hybrid"):
     if "AutoRec" in base.methods:
         # AutoRec paper: lambda tuned in {0.001,...,1000}, k=500, L-BFGS/Rprop.
         # Measured v10 probe (ML-100K, AEMC protocol): lambda 100 -> 0.884, 10 -> 0.906, 1 -> 0.914.
-        for penalty, hidden, optimizer, lr in ((300.,500,"rprop",.01),(30.,500,"rprop",.01),
-                (1000.,500,"rprop",.01),(10.,500,"rprop",.01),(100.,500,"rprop",.003),
-                (100.,500,"adam",.001)):
+        anchor = 300. if base.data.dataset == 'ml-1m' else 100.
+        for penalty, hidden, optimizer, lr in ((anchor,500,'rprop',.01),(anchor,500,'adam',.001),
+                (anchor,900,'adam',.001),(anchor,500,'rprop',.003),
+                (100.,500,'adam',.001),(1000.,500,'rprop',.01),(30.,500,'rprop',.01),
+                (10.,500,'rprop',.01)):
             c=copy.deepcopy(base);c.methods=("AutoRec",)
             c.autorec.lambda_l2,c.autorec.hidden_dim=penalty,hidden
             c.autorec.optimizer,c.autorec.lr=optimizer,lr
-            insert(f"paper_l2={penalty},h={hidden},{optimizer},lr={lr}__AutoRec",c)
+            insert(f"tuned_l2={penalty},h={hidden},{optimizer},lr={lr}__AutoRec",c)
     if "AEMC-NE" in base.methods:
         # AEMC-NE paper: lambda_W and lambda_Theta chosen independently from
         # {0.01,0.1,1,10,50,100,200,500}; Adam (lr/epochs/batch not reported).
         # v10 keeps full-batch Adam with the stabilised element-network lr and
         # spends the bounded budget on the reported penalty grid first.
-        for main, element in ((200.,200.),(50.,50.),(500.,500.),(100.,10.),(10.,10.),(200.,50.),
-                              (100.,500.),(500.,100.),(1.,1.)):
+        anchor = (200., 200.) if base.data.dataset == 'ml-1m' else (100., 500.)
+        for main, element in (anchor, (200., 50.), (50., 50.), (500., 100.), (200., 200.), (10., 10.)):
             c=copy.deepcopy(base);c.methods=("AEMC-NE",)
             c.aemcne.lambda_main,c.aemcne.lambda_element=main,element
             insert(f"paper_penalties={main:g},{element:g}__AEMC-NE",c)
-        for lr,scale in ((.0003,.1),(.001,.3),(.001,1.)):
+        for lr, scale, initialization in ((.001,.3,'identity-transfer'),(.002,.1,'identity-transfer'),
+                                           (.001,1.,'xavier'),(.0005,1.,'torch')):
             c=copy.deepcopy(base);c.methods=("AEMC-NE",)
             c.aemcne.lr,c.aemcne.element_lr_scale=lr,scale
-            insert(f"optimizer_lr={lr:g},element_scale={scale:g}__AEMC-NE",c)
+            c.aemcne.initialization = initialization
+            if initialization != 'identity-transfer':
+                c.aemcne.warm_start_epochs = 0
+            c.aemcne.lambda_main, c.aemcne.lambda_element = anchor
+            insert(f"v104_optimizer_lr={lr:g},element_scale={scale:g},{initialization}__AEMC-NE",c)
     if base.v8.search_profile == "comprehensive":
         if "AEMC-NE" in base.methods:
             # Complete independent 8x8 penalty grid of the paper.
@@ -219,6 +274,9 @@ def build_jobs(pub, base, ks, mode="hybrid"):
         # autorec_context: no validation gain on ML-100K (3 splits, mean +0.0002),
         # so it competes after the established candidates (inside paper budgets).
         return (0 if tag.startswith('default__') else .25 if tag.startswith('optimized__')
+                else .30 if tag.startswith('v100x_')
+                else .40 if tag == 'v7_incumbent__Method6' and base.data.dataset == 'ml-100k'
+                else .50 if tag.startswith('v104_')
                 else 1 if tag.startswith('v7_incumbent__')
                 else 8.7 if tag.startswith('autorec_context__')
                 else 2 if tag.startswith('prior_validated_v6')
@@ -454,6 +512,8 @@ def ablations(base):
         'Method7':{'full_bootstrap_variance':dict(ensemble_bootstrap_temperature=1.)}}
     for method in changes:
         changes[method].update(additions[method])
+        if base.v8.models[method].support_readout_strength:
+            changes[method]['no_support_readout'] = dict(support_readout_strength=0.)
         changes[method]["no_response_correction"] = dict(response_shrinkage=False)
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)

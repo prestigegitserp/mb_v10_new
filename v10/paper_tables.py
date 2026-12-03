@@ -20,7 +20,8 @@ METRICS = (
     ("test_NDCG_testset@10", "NDCG@10"), ("test_NDCG_testset@50", "NDCG@50"),
     ("test_Precision_testset@10", "P@10"), ("test_Recall_testset@10", "R@10"),
     ("test_F1_trainThreshold_macro_user", "F1(user-mean thr.)"),
-    ("train_RMSE", "TRAIN RMSE"), ("val_RMSE", "VAL RMSE"), ("train_wall_sec", "train sec"),
+    ("train_RMSE", "TRAIN RMSE"), ("train_MAE", "TRAIN MAE"),
+    ("val_RMSE", "VAL RMSE"), ("val_MAE", "VAL MAE"), ("train_wall_sec", "train sec"),
 )
 
 # Published numbers. Only values verified from the cited papers are listed.
@@ -92,13 +93,69 @@ def variant_label(method, config_key):
     return method
 
 
-def build(root, runs, protocol="common"):
+def write_benchmark_gaps(root, runs, table, protocol):
+    keys = ['dataset', 'split_seed', 'model_seed']
+    metrics = [col for col in ('test_RMSE', 'test_MAE') if col in runs]
+    if not set(keys + ['method']) <= set(runs) or not metrics:
+        return
+    if runs.duplicated(keys + ['method']).any():
+        raise ValueError('Expected one locked result per method, split and model seed')
+    hashes = [col for col in ('test_pair_sha256', 'test_labels_sha256') if col in runs]
+    comparisons = []
+    for baseline in ('AEMC-NE', 'AutoRec', 'BiasMF'):
+        ref = runs[runs.method.eq(baseline)][keys + metrics + hashes]
+        if ref.empty:
+            continue
+        paired = runs.loc[~runs.method.eq(baseline), keys + ['method'] + metrics + hashes].merge(
+            ref, on=keys, suffixes=('', '_baseline'), validate='many_to_one')
+        for col in hashes:
+            both = paired[col].notna() & paired[col + '_baseline'].notna()
+            if not paired.loc[both, col].eq(paired.loc[both, col + '_baseline']).all():
+                raise ValueError(f'TEST cohort mismatch with {baseline}')
+        for col in metrics:
+            paired['delta_' + col] = paired[col] - paired[col + '_baseline']
+        delta_cols = ['delta_' + col for col in metrics]
+        for (dataset, method), group in paired.groupby(['dataset', 'method']):
+            outer = group.groupby('split_seed')[delta_cols].mean()
+            row = dict(dataset=dataset, method=method, baseline=baseline, protocol=protocol,
+                       paired_runs=len(group), paired_splits=len(outer),
+                       paired_test_hashes_verified=bool(hashes and group[hashes].notna().all().all()
+                                                        and group[[col + '_baseline' for col in hashes]].notna().all().all()))
+            for col in delta_cols:
+                row.update({col + '_mean': outer[col].mean(), col + '_sd': outer[col].std(),
+                            col + '_wins': int(outer[col].lt(0).sum())})
+            comparisons.append(row)
+    targets = pd.DataFrame(REFERENCES)
+    targets = targets.loc[targets.method.eq('AEMC-NE'), ['dataset', 'RMSE', 'pm', 'source']]
+    if 'RMSE mean' in table:
+        gaps = table[['dataset', 'method', 'outer_splits', 'RMSE mean']].merge(targets, on='dataset')
+        gaps = gaps.rename(columns={'RMSE': 'published_AEMC_RMSE', 'pm': 'published_plusminus'})
+        gaps['gap_to_published_RMSE'] = gaps['RMSE mean'] - gaps.published_AEMC_RMSE
+        gaps['protocol'] = protocol
+        gaps['reference_protocol'] = 'aemc-paper'
+    else:
+        gaps = pd.DataFrame()
+    for name, frame in [('PAIRED_BASELINES.csv', pd.DataFrame(comparisons)), ('PUBLISHED_TARGET_GAPS.csv', gaps)]:
+        if not frame.empty:
+            frame.to_csv(root / name, index=False)
+            tables = root / 'publication' / 'tables'
+            tables.mkdir(parents=True, exist_ok=True)
+            frame.to_csv(tables / name.lower(), index=False)
+
+
+def build(root, runs, protocol="common", *, coverage=None):
     root = Path(root)
     runs = runs.copy()
     # One row per method (per-split selection is part of the method); a named
     # variant chosen by validation is disclosed in its own column.
     variant_use = {}
-    if "config_key" in runs:
+    if 'selected_search_job' in runs:
+        for method, frame in runs.groupby('method'):
+            tags = frame.dropna(subset=['selected_search_job'])
+            counts = tags.groupby('selected_search_job').split_seed.nunique()
+            variant_use[method] = ', '.join(f'{tag.removesuffix("__" + method)} {count}/{frame.split_seed.nunique()}'
+                                           for tag, count in counts.items())
+    elif "config_key" in runs:
         labels = pd.Series([variant_label(m, k) for m, k in zip(runs.method, runs.config_key)], index=runs.index)
         for method, frame in runs.assign(_label=labels).groupby("method"):
             used = frame.loc[frame._label != method].split_seed.nunique()
@@ -108,9 +165,10 @@ def build(root, runs, protocol="common"):
     available = [(c, label) for c, label in METRICS if c in runs.columns]
     numeric = [c for c, _ in available]
     outer = runs.groupby(["dataset", "method", "split_seed"])[numeric].mean().reset_index()
-    rows, md = [], []
+    rows = []
+    md = [f'Refit coverage is {coverage}. See `REFIT_REPORT_STATUS.json`.', ''] if coverage else []
     for (dataset, method), frame in outer.groupby(["dataset", "method"]):
-        row = dict(dataset=dataset, method=method, selected_variant=variant_use.get(method, ""),
+        row = dict(dataset=dataset, method=method, protocol=protocol, selected_variant=variant_use.get(method, ""),
                    outer_splits=int(frame.split_seed.nunique()),
                    seeds_per_split=int(runs[(runs.dataset == dataset) & (runs.method == method)]
                                        .groupby("split_seed").size().max()))
@@ -124,6 +182,7 @@ def build(root, runs, protocol="common"):
         return table
     table = table.sort_values(["dataset", "RMSE mean"] if "RMSE mean" in table else ["dataset"])
     table.to_csv(root / "PAPER_TABLE.csv", index=False)
+    write_benchmark_gaps(root, runs, table, protocol)
     shown = [label for _, label in available if label not in ("train sec",)]
     for dataset, block in table.groupby("dataset"):
         best = block["RMSE mean"].min() if "RMSE mean" in block else np.nan
@@ -142,6 +201,9 @@ def build(root, runs, protocol="common"):
         md.append("")
     md.append("NDCG/P/R are computed on each user's held-out rated items (test-set ranking, as in "
               "AEMC-NE Appendix E), not full-catalog retrieval. NMAE = MAE / rating range.")
+    if 'selection_scope' in runs:
+        transferred = runs.selection_scope.eq('screening_transfer').sum()
+        md.append(f'\nConfiguration transferred from a screening split for {transferred}/{len(runs)} fitted runs.')
     (root / "PAPER_TABLE.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     refs = pd.DataFrame(REFERENCES)
     merged = []
@@ -155,7 +217,9 @@ def build(root, runs, protocol="common"):
                            our_protocol=protocol, our_RMSE=o.get("RMSE mean"), our_sd=o.get("RMSE sd"),
                            our_outer_splits=o.outer_splits, difference=o.get("RMSE mean") - ref.RMSE,
                            # "+refit" = same split protocol, final model trained on TRAIN+VAL
-                           same_protocol=bool(ref.protocol == protocol.split("+")[0])))
+                           same_protocol=bool(ref.protocol == protocol.split("+")[0] and ref.method != 'BiasMF'),
+                           evaluation_stage='refit' if protocol.endswith('+refit') else 'primary',
+                           coverage=coverage, score_is_descriptive=True))
     if merged:
         pd.DataFrame(merged).to_csv(root / "PAPER_REFERENCE_COMPARISON.csv", index=False)
     others = []

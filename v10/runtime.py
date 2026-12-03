@@ -41,10 +41,14 @@ def installed(engine, options):
         setattr(obj, name, value)
     Config = make_dataclass("PublicationExperimentConfigV8", [("v8", StudyConfig, field(default_factory=StudyConfig)),("execution",ExecutionConfig,field(default_factory=ExecutionConfig))],
                             bases=(pub.PublicationExperimentConfigV8,))
+    MFConfig = make_dataclass('RegularizedMFConfig', [('factor_l2', float, field(default=0.)),
+                                                     ('bias_l2', float, field(default=0.))],
+                              bases=(pub.BiasMFConfig,))
     def make_base(_pub, args, dataset):
         old = old_base(pub, args, dataset)
         cfg = Config(**{f.name: getattr(old, f.name) for f in fields(old)})
         cfg.v8 = copy.deepcopy(options.study)
+        cfg.biasmf = MFConfig(**vars(cfg.biasmf))
         cfg.aemcne=AEMCConfig.from_legacy(cfg.aemcne,
             main_activation=cfg.v8.aemc_main_activation,element_activation=cfg.v8.aemc_element_activation,
             initialization=cfg.v8.aemc_initialization,item_batch_size=cfg.v8.aemc_item_batch_size,element_skip=cfg.v8.aemc_element_skip)
@@ -103,8 +107,23 @@ def installed(engine, options):
                 raise ValueError("Unknown baseline setting: " + name)
             for setting, value in overrides.items():
                 setattr(obj, setting, value)
-            if hasattr(obj, "validate"):
+            if hasattr(obj, 'validate'):
                 obj.validate()
+        if cfg.v8.search_profile == 'paper-replay':
+            if (dataset not in ('ml-100k', 'ml-1m', 'ml-10m') or
+                    cfg.v8.protocol not in ('aemc-paper', 'autorec-paper') or
+                    set(cfg.methods) - {'AutoRec', 'AEMC-NE'} or
+                    ('AEMC-NE' in cfg.methods and cfg.v8.protocol != 'aemc-paper')):
+                raise ValueError('Paper replay requires MovieLens and explicit paper baseline methods and protocol')
+            cfg.autorec.hidden_dim, cfg.autorec.optimizer, cfg.autorec.lr = 500, 'rprop', .01
+            cfg.aemcne.main_hidden_dim = {'ml-100k': 500, 'ml-1m': 900, 'ml-10m': 1000}[dataset]
+            cfg.aemcne.element_hidden_dim = 200
+            cfg.aemcne.warm_start_epochs = 0
+            cfg.aemcne.main_activation, cfg.aemcne.element_activation = 'sigmoid', 'relu'
+            cfg.aemcne.initialization = 'identity-transfer'
+            cfg.aemcne.lr, cfg.aemcne.element_lr_scale = .001, .1
+            cfg.aemcne.item_batch_size, cfg.aemcne.element_skip = 0, 0.
+            cfg.aemcne.validate()
         if args.quick:
             cfg.aemcne.warm_start_epochs=min(cfg.aemcne.warm_start_epochs,3)
         elif baseline_epochs is not None:
@@ -193,6 +212,7 @@ def installed(engine, options):
             gc.collect();torch.cuda.empty_cache();device=torch.device('cpu')
             model,model_cfg=construct(device)
         model._v8_resume=bool(getattr(cfg,"_v8_resume",False))
+        model._v104_fixed_epochs = cfg.v8.train_transform.get('kind') == 'refit'
         model._v8_recovery_interval=options.v8_recovery_interval
         model._v8_model_seed=int(seed)
         model._v8_initialization_fallback=initial_fallback
@@ -230,6 +250,8 @@ def installed(engine, options):
         searched = set(int(s) for s in winners.split_seed)
         requested = [int(s) for s in base.core_config.split_seeds]
         seeds = len(base.core_config.model_seeds)
+        if base.v8.search_profile == 'paper-replay' and set(requested) - searched:
+            raise ValueError('Paper baseline replay requires validation on every requested outer split')
         if set(requested) - searched or int(winners.n.max()) != seeds:
             # Screening-split protocol: freeze the search winners and evaluate them
             # on every requested outer split with every requested model seed.
@@ -239,6 +261,8 @@ def installed(engine, options):
             winners["n"] = seeds
             Path(root).mkdir(parents=True, exist_ok=True)
             winners.to_csv(Path(root)/"final_transferred_winners.csv", index=False)
+        else:
+            winners = winners[winners.split_seed.isin(requested)].reset_index(drop=True)
         with locked_scope(base, root, winners, jobs) as plan:
             return old_final(pub, core, base, root, args, (plan, winners))
     def calibration(pub, core, base, root, args):
@@ -264,7 +288,7 @@ def installed(engine, options):
             if method == "AutoRec":return train_autorec(pub,model,data,config,study.scalable_chunk_size)
             if method in ("MF","BiasMF"):return train_biasmf(pub,model,data,config)
             if method == "AEMC-NE":return train_aemc_control(pub,model,data,config,study.scalable_chunk_size)
-            if method.startswith("MBMF-") and config.checkpoint_policy == "validation":
+            if method.startswith('MBMF-') and (config.checkpoint_policy == 'validation' or model._v104_fixed_epochs):
                 return train_mbmf(pub,model,data,config,study.scalable_chunk_size)
             return old_train(method,model,data,config,study)
         recovery_folder=getattr(model,"_v8_artifact_dir",None)
@@ -326,12 +350,16 @@ def installed(engine, options):
         def role_table(factory,target):
             return shared_file(active["publication_config"],target,"validation_roles_"+str(data_cfg.split_seed),
                                lambda path:factory().to_csv(path,index=False))
-        data=validation_roles(data, active["settings"], data_cfg.split_seed, active["output"],table_writer=role_table)
+        data=validation_roles(data, active["settings"], data_cfg.split_seed, active["output"],
+                              table_writer=role_table, locked_test=not active['validation_only'],
+                              input_content_sha256=active['publication_config']._v8_input_digest)
         anchor=active["settings"].analysis_anchor
         if anchor:
             current=data_signature(data)
             for name,expected in anchor["data_signature"].items():
                 if current.get(name)!=expected:raise ValueError("Frozen analysis data mismatch for "+name)
+            if 'test_labels_sha256' in anchor and data.v8_protocol.get('test_labels_sha256') != anchor['test_labels_sha256']:
+                raise ValueError('Refit TEST labels differ from the primary study')
         active["resident_data"]=data
         return data, backend
     def run(cfg, *args, **kwargs):
@@ -539,7 +567,9 @@ def installed(engine, options):
               "AutoRec":everywhere,"AEMC-NE":everywhere,"Method8":everywhere})
         patch(pub,"AEMCNE",AEMCNE)
         patch(pub,"AEMCNEConfig",AEMCConfig)
+        patch(pub, 'BiasMFConfig', MFConfig)
         patch(engine,"REPORT_PLOTS",not options.no_plots)
+        patch(engine, 'REPORT_PROTOCOL', options.study.protocol)
         patch(CandidateProgress,"instrument",instrument)
         patch(pub,"make_core_split",split)
         patch(engine, "run_job",job)

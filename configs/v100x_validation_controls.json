@@ -1,0 +1,265 @@
+{
+  "ml-100k": {
+    "models": {
+      "Method1": {
+        "overrides": {
+          "adaptive_readout": false,
+          "calibrate_geometry": false,
+          "cavity_degree_normalization": false,
+          "collaborative_l2": 100.0,
+          "continuous_response": false,
+          "eval_every": 5,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "gated",
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "fixed_readout_control__Method1"
+      },
+      "Method2": {
+        "overrides": {
+          "adaptive_readout": false,
+          "calibrate_geometry": false,
+          "collaborative_l2": 100.0,
+          "continuous_response": false,
+          "eval_every": 5,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "gated",
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "fixed_readout_control__Method2"
+      },
+      "Method3": {
+        "overrides": {
+          "eval_every": 5,
+          "hidden_dim": 32,
+          "history_signal": "gated",
+          "radius_precision": 0.5,
+          "val_patience": 16
+        },
+        "source_tag": "mechanism_low__Method3"
+      },
+      "Method4": {
+        "overrides": {
+          "eval_every": 5,
+          "hidden_dim": 32,
+          "moment_dispersion_weight": 0.4,
+          "moment_projection_mode": "mean-priority",
+          "moment_projection_weight": 0.1,
+          "val_patience": 16
+        },
+        "source_tag": "mechanism_high__Method4"
+      },
+      "Method5": {
+        "overrides": {
+          "bias_prior": 0.004,
+          "code_prior": 0.0004,
+          "collaborative_l2": 0.1,
+          "direction_prior": 2.5e-05,
+          "encoder_decay_budget": 0.2,
+          "eval_every": 5,
+          "history_signal": "gated",
+          "mechanism_auxiliary_weight": 0.25,
+          "posterior_cg_steps": 12,
+          "posterior_noise": 0.5,
+          "reconstruction_weight": 0.0,
+          "val_patience": 16
+        },
+        "source_tag": "loss_joint_2__Method5"
+      },
+      "Method6": {
+        "overrides": {
+          "angular_reference_weight": 0.0,
+          "bias_prior": 0.004,
+          "code_prior": 0.0004,
+          "collaborative_l2": 100.0,
+          "context_strength": 2.0,
+          "encoder_decay_budget": 0.0125,
+          "eval_every": 5,
+          "full_history_weight": 0.25,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "raw",
+          "readout_count_adaptive": false,
+          "readout_gate_prior": 0.0,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "reconstruction_weight": 0.0,
+          "transport_moment_weight": 0.08,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "loss_joint_1__Method6"
+      },
+      "Method7": {
+        "overrides": {
+          "bias_prior": 0.0,
+          "collaborative_l2": 100.0,
+          "direction_prior": 2.5e-05,
+          "encoder_decay_budget": 0.2,
+          "eval_every": 5,
+          "feature_dropout": 0.3,
+          "full_history_weight": 0.75,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "gated",
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 8,
+          "wide_context_readout": true
+        },
+        "source_tag": "loss_joint_0__Method7"
+      }
+    },
+    "source_protocol": "aemc-paper",
+    "source_release": "10.0.3"
+  },
+  "ml-1m": {
+    "models": {
+      "Method1": {
+        "overrides": {
+          "auxiliary_gradient_ratio": 1.2,
+          "bias_prior": 0.004,
+          "cavity_degree_normalization": false,
+          "code_prior": 2.5e-05,
+          "collaborative_l2": 400.0,
+          "direction_prior": 2.5e-05,
+          "eval_every": 5,
+          "full_history_weight": 0.5,
+          "hidden_dim": 256,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "gated",
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.0,
+          "readout_count_adaptive": false,
+          "readout_gate_prior": 0.004,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "reconstruction_weight": 0.0125,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "loss_joint_1__Method1"
+      },
+      "Method2": {
+        "overrides": {
+          "collaborative_l2": 100.0,
+          "eval_every": 5,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "prior_validated_v6__Method2"
+      },
+      "Method3": {
+        "overrides": {
+          "eval_every": 5,
+          "hidden_dim": 32,
+          "history_signal": "gated",
+          "radius_precision": 0.5,
+          "val_patience": 16
+        },
+        "source_tag": "mechanism_low__Method3"
+      },
+      "Method4": {
+        "overrides": {
+          "eval_every": 5,
+          "hidden_dim": 32,
+          "history_signal": "gated",
+          "moment_projection_mode": "mean-priority",
+          "moment_projection_weight": 0.1,
+          "val_patience": 16
+        },
+        "source_tag": "gated_context__Method4"
+      },
+      "Method5": {
+        "overrides": {
+          "eval_every": 5,
+          "hidden_dim": 256,
+          "history_signal": "gated",
+          "posterior_cg_steps": 12,
+          "posterior_precision": 5.0,
+          "val_patience": 16
+        },
+        "source_tag": "mechanism_low__Method5"
+      },
+      "Method6": {
+        "overrides": {
+          "angular_reference_weight": 0.0,
+          "collaborative_l2": 100.0,
+          "context_strength": 2.0,
+          "eval_every": 5,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "history_signal": "raw",
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 16,
+          "wide_context_readout": true
+        },
+        "source_tag": "prior_validated_v6__Method6"
+      },
+      "Method7": {
+        "overrides": {
+          "collaborative_l2": 100.0,
+          "ensemble_mean_weight": 0.5,
+          "eval_every": 5,
+          "feature_dropout": 0.3,
+          "history_activation": "sigmoid",
+          "history_degree_gate": false,
+          "history_normalization": "none",
+          "history_pooling_power": 0,
+          "mask_fraction_jitter": 0.15,
+          "mechanism_auxiliary_weight": 0.25,
+          "readout_count_adaptive": false,
+          "readout_mode": "residual",
+          "readout_weight": 0.25,
+          "val_patience": 8,
+          "wide_context_readout": true
+        },
+        "source_tag": "prior_validated_v6__Method7"
+      }
+    },
+    "source_protocol": "aemc-paper",
+    "source_release": "10.0.0"
+  }
+}

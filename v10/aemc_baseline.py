@@ -181,37 +181,45 @@ def train_aemcne(pub,model,data,cfg,chunk_size=8192):
     start_epoch=epoch+1 if wait<cfg.val_patience else cfg.max_epochs+1
     for epoch in range(start_epoch,cfg.max_epochs+1):
         model.train();sse_epoch=0.
-        order=items if cfg.item_batch_size==0 else items[torch.randperm(len(items),generator=generator)]
-        batch=cfg.item_batch_size or len(items)
-        for start in range(0,len(order),batch):
-            chosen=order[start:start+batch].to(data.train_items.device)
-            lookup=torch.full((data.num_items,),-1,dtype=torch.long,device=chosen.device)
-            lookup[chosen]=torch.arange(len(chosen),device=chosen.device)
-            local=lookup[data.train_items]
-            index=(local>=0).nonzero(as_tuple=False)[:,0]
-            if not len(index):continue
-            hidden=model.item_hidden(data,chosen);opt.zero_grad(set_to_none=True)
+        batches = (None,)
+        if cfg.item_batch_size:
+            order = items[torch.randperm(len(items), generator=generator)]
+            batches = order.split(cfg.item_batch_size)
+        for chosen in batches:
+            if chosen is None:
+                # The full-batch path can reuse the immutable sparse TRAIN matrix.
+                local, index, size, scale = data.train_items, None, n, 1.
+            else:
+                chosen = chosen.to(data.train_items.device)
+                lookup = torch.full((data.num_items,), -1, dtype=torch.long, device=chosen.device)
+                lookup[chosen] = torch.arange(len(chosen), device=chosen.device)
+                local = lookup[data.train_items]
+                index = (local >= 0).nonzero(as_tuple=False)[:, 0]
+                size, scale = len(index), len(items) / len(chosen)
+            hidden = model.item_hidden(data, chosen)
+            opt.zero_grad(set_to_none=True)
             # Uniform item minibatches estimate the complete observed SSE;
             # normalization is global, not the random number of batch ratings.
-            scale=len(items)/len(chosen)
-            slices=list(range(0,len(index),chunk_size))
+            slices=range(0,size,chunk_size)
             for number,begin in enumerate(slices):
-                ix=index[begin:begin+chunk_size];u=data.train_users[ix]
+                span = slice(begin, min(begin+chunk_size, size))
+                ix = span if index is None else index[span]
+                u=data.train_users[ix]
                 z=(hidden[local[ix]]*model.decoder.weight[u]).sum(-1)+model.decoder.bias[u]
                 squared=(model._h(z)-data.train_ratings_raw[ix]).square().sum()
                 loss=scale*squared/n
                 if number==0:loss=loss+model.penalty()/n
                 if not bool(torch.isfinite(loss)):raise FloatingPointError("Nonfinite AEMC objective")
                 loss.backward(retain_graph=number<len(slices)-1)
-                sse_epoch+=float(squared.detach());targets_seen+=len(ix)
+                sse_epoch+=float(squared.detach());targets_seen+=len(u)
             _finite_gradients(model);opt.step();steps+=1
         if epoch==1 or epoch%cfg.eval_every==0 or epoch==cfg.max_epochs:
             model.eval();value=float(pub.evaluate_publication_model(model,data,"val",metric_cfg=metric)["RMSE"])
             if not math.isfinite(value):raise FloatingPointError("Nonfinite AEMC validation")
             history.append(dict(epoch=epoch,loss=sse_epoch/n,val_RMSE=value,optimizer_steps=steps,targets_seen=targets_seen))
-            if value<best-1e-8:best,best_epoch,best_state,wait=value,epoch,_snapshot(model),0
+            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
+                best,best_epoch,best_state,wait=value,epoch,_snapshot(model),0
             else:wait+=1
-            pass
         recovery.save(model,opt,generator,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,steps=steps,targets_seen=targets_seen,history=history,warm_info=warm_info),force=(wait>=cfg.val_patience or epoch==cfg.max_epochs))
         if wait>=cfg.val_patience:break
     if best_state is None:raise RuntimeError("No finite AEMC checkpoint")

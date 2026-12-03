@@ -56,7 +56,8 @@ def train_mbmf(pub, model, data, cfg, chunk_size=250_000):
     training gradient nor the accept/reject decision. Last-epoch validation is
     mandatory so non-multiple budgets cannot silently omit their last state.
     """
-    if cfg.checkpoint_policy != "validation":
+    fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
+    if cfg.checkpoint_policy != 'validation' and not fixed_epochs:
         raise ValueError("Use the original trainer for the paper checkpoint policy")
     if cfg.optimizer=='adam':return train_mbmf_adam(pub,model,data,cfg,chunk_size)
     if cfg.optimizer!='paper':raise ValueError('Unknown MBMF optimizer')
@@ -124,7 +125,7 @@ def train_mbmf(pub, model, data, cfg, chunk_size=250_000):
             model.load_state_dict(before)
             new, decrease, stable = old, 0., 0
             lr = max(cfg.min_lr, lr*cfg.lr_decrease)
-        stop_objective = stable >= cfg.objective_patience or (lr <= cfg.min_lr and not accepted)
+        stop_objective = not fixed_epochs and (stable >= cfg.objective_patience or (lr <= cfg.min_lr and not accepted))
         if epoch == 1 or epoch % cfg.eval_every == 0 or epoch == cfg.max_epochs or stop_objective:
             model.eval()
             value = float(pub.evaluate_publication_model(model, data, "val", metric_cfg=metric)["RMSE"])
@@ -132,7 +133,7 @@ def train_mbmf(pub, model, data, cfg, chunk_size=250_000):
                 raise FloatingPointError("Nonfinite MBMF selection RMSE")
             history.append(dict(epoch=epoch, objective=new, objective_decrease=decrease,
                                 accepted=accepted, lr=lr, val_RMSE=value))
-            if value < best-1e-8:
+            if value < best-1e-8 or (fixed_epochs and epoch == cfg.max_epochs):
                 best, best_epoch, best_state, wait = value, epoch, _snapshot(model), 0
             else:
                 wait += 1
@@ -191,7 +192,8 @@ def train_mbmf_adam(pub,model,data,cfg,chunk_size):
             model.eval();score=float(pub.evaluate_publication_model(model,data,'val',metric_cfg=mc)['RMSE'])
             if not math.isfinite(score):raise FloatingPointError('Nonfinite MBMF Adam validation')
             history.append(dict(epoch=epoch,objective=objective,val_RMSE=score,lr=cfg.adam_lr))
-            if score<best-1e-8:best,be,state,wait=score,epoch,_snapshot(model),0
+            if score < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
+                best,be,state,wait=score,epoch,_snapshot(model),0
             else:wait+=1
             pass
         recovery.save(model,opt,None,dict(epoch=epoch,best=best,be=be,state=state,wait=wait,history=history),force=(wait>=cfg.val_patience or epoch==cfg.max_epochs))
@@ -273,7 +275,7 @@ def train_autorec(pub, model, data, cfg, chunk_size=250_000):
             if not math.isfinite(value):
                 raise FloatingPointError("Nonfinite AutoRec selection RMSE")
             history.append(dict(epoch=epoch, loss=sse/n, val_RMSE=value))
-            if value < best-1e-8:
+            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
                 best, best_epoch, state, wait = value, epoch, _snapshot(model), 0
             else:
                 wait += 1
@@ -292,8 +294,12 @@ def train_autorec(pub, model, data, cfg, chunk_size=250_000):
 
 
 def train_biasmf(pub,model,data,cfg):
-    """Original MF/BiasMF minibatch objective, including the last validation tick."""
+    """Observed-rating MSE with optional penalties on the factors in each batch."""
     if cfg.max_epochs<1 or cfg.batch_size<1 or cfg.eval_every<1:raise ValueError("Invalid MF budget")
+    factor_l2 = getattr(cfg, 'factor_l2', 0.)
+    bias_l2 = getattr(cfg, 'bias_l2', 0.)
+    if any(not math.isfinite(value) or value < 0 for value in (factor_l2, bias_l2)):
+        raise ValueError('MF penalties must be finite and nonnegative')
     from .recovery import EpochRecovery
     recovery=EpochRecovery(model,phase="baseline",config=cfg)
     if recovery.payload is None:
@@ -319,6 +325,10 @@ def train_biasmf(pub,model,data,cfg):
             u,i,y=data.train_users[index],data.train_items[index],data.train_ratings_raw[index]
             opt.zero_grad(set_to_none=True)
             loss=(model.forward_pairs(u,i)-y).square().mean()
+            if factor_l2:
+                loss = loss + factor_l2 * (model.U(u).square().sum(1) + model.V(i).square().sum(1)).mean()
+            if bias_l2 and model.bu.weight.requires_grad:
+                loss = loss + bias_l2 * (model.bu(u).square() + model.bi(i).square()).mean()
             if not torch.isfinite(loss):raise FloatingPointError("Nonfinite MF objective")
             loss.backward();_finite_gradients(model);opt.step();steps+=1
             total+=float(loss.detach())*len(index)
@@ -326,9 +336,9 @@ def train_biasmf(pub,model,data,cfg):
             model.eval();value=float(pub.evaluate_publication_model(model,data,"val",metric_cfg=metric)["RMSE"])
             if not math.isfinite(value):raise FloatingPointError("Nonfinite MF validation RMSE")
             history.append(dict(epoch=epoch,loss=total/n,val_RMSE=value,optimizer_steps=steps))
-            if value<best-1e-8:best,be,state,wait=value,epoch,_snapshot(model),0
+            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
+                best,be,state,wait=value,epoch,_snapshot(model),0
             else:wait+=1
-            pass
         recovery.save(model,opt,None,dict(epoch=epoch,best=best,be=be,state=state,wait=wait,history=history,steps=steps),force=(wait>=cfg.val_patience or epoch==cfg.max_epochs))
         if wait>=cfg.val_patience:break
     if state is None:raise RuntimeError("No finite MF checkpoint")

@@ -48,6 +48,32 @@ def test_six_job_search_keeps_current_implementation_controls(tmp_path):
         assert {0.,.02,.1}<=values
 
 
+def test_ml1m_method6_search_crosses_loss_and_transport(tmp_path):
+    from v10.search import build_jobs
+
+    context, engine, args = _installed_base(tmp_path, 'Method6', jobs=8)
+    with context as (_, pub):
+        jobs = build_jobs(pub, engine.make_base(pub, args, 'ml-1m'), (20,))
+    cells = {(m.transport_enabled, m.prediction_weight, m.mechanism_auxiliary_weight)
+             for tag, cfg in jobs.items() if tag.startswith(('v100x_', 'v104_'))
+             for m in [cfg.v8.models['Method6']]}
+    assert {(True, 1., .25), (False, 1., .25), (True, .25, .75), (False, .25, .75)} <= cells
+
+
+def test_paper_replay_covers_independent_aemc_penalties(tmp_path):
+    from v10.search import build_jobs
+
+    context, engine, args = _installed_base(tmp_path, 'AEMC-NE,AutoRec')
+    with context as (_, pub):
+        study = engine.make_base(pub, args, 'ml-1m')
+        study.v8.search_profile = 'paper-replay'
+        jobs = build_jobs(pub, study, (20,))
+    aemc = {(cfg.aemcne.lambda_main, cfg.aemcne.lambda_element) for cfg in jobs.values() if cfg.methods == ('AEMC-NE',)}
+    autorec = {cfg.autorec.lambda_l2 for cfg in jobs.values() if cfg.methods == ('AutoRec',)}
+    assert len(aemc) == 64 and (.01, 500.) in aemc and (500., .01) in aemc
+    assert autorec == {.001, .01, .1, 1., 100., 1000.}
+
+
 def test_all_competitors_run_on_every_dataset_and_baseline_caps_are_not_truncated(tmp_path):
     context,engine,args=_installed_base(tmp_path,None)
     with context as (_,pub):

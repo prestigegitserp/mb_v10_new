@@ -317,7 +317,7 @@ def _train_mean(pub, model, data, trace):
             for key in records[0]:
                 record[key] = sum(r[key] for r in records)/len(records)
             history.append(record)
-            if value < best-1e-8:
+            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
                 best, best_epoch, wait = value, epoch, 0
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             else:

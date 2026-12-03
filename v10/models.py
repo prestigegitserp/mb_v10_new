@@ -73,6 +73,8 @@ class BaseModel(nn.Module):
         self.register_buffer("response_scale", torch.tensor(1.))
         self.register_buffer("response_fitted", torch.tensor(False))
         self.register_buffer("geometry_scale", torch.tensor(1.))
+        if cfg.support_readout_strength:
+            self.support_readout = nn.Parameter(torch.zeros(8))
         mean = float(data.train_ratings_raw.mean())
         self.bias = BiasBlock(self.nu, self.ni, self.lo, self.hi, mean, cfg.count_tau) if own_bias else None
         if cfg.loss_weighting == "uncertainty":
@@ -205,6 +207,10 @@ class BaseModel(nn.Module):
         if self.cfg.adaptive_readout and hasattr(self, 'readout_reliability'):
             penalty = penalty + self.cfg.readout_gate_prior * self.readout_reliability.square().mean()
         recorded['L_prior_readout_gate'] = penalty-before
+        if self.cfg.support_readout_strength:
+            correction_prior = self.cfg.readout_gate_prior * self.support_readout.square().mean()
+            penalty = penalty + correction_prior
+            recorded['L_prior_support_readout'] = correction_prior
         values=torch.stack(list(recorded.values())).detach().cpu().tolist()
         self._last_prior_terms=dict(zip(recorded,values))
         return penalty
@@ -665,7 +671,8 @@ class Method4(RadiusBase):
             transfer=self.width*self.cfg.moment_refinement_scale*(torch.tanh(signal) if self.cfg.moment_refinement_link=="tanh" else signal)
             proposal=proposal+.5*torch.stack([transfer,-transfer],-1)
         more={}
-        if self.cfg.readout_mode != "geometric" or self.cfg.adaptive_readout or self.cfg.calibrate_geometry:
+        if (self.cfg.readout_mode != 'geometric' or self.cfg.adaptive_readout
+                or self.cfg.calibrate_geometry or self.cfg.support_readout_strength):
             mean,more=context_mean(self,h,s,u,i,base+proposal[:,0]-proposal[:,1])
             shift=mean-base-(proposal[:,0]-proposal[:,1])
             proposal=proposal+.5*torch.stack([shift,-shift],-1)

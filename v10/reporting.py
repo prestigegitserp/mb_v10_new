@@ -106,7 +106,7 @@ def summarise_locked_runs(runs):
     return result.merge(pd.DataFrame(choices),on=["dataset","method"],validate="one_to_one")
 
 
-def generate_report(root,runs,*,validation_only=False,plots=True,combined=False):
+def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,compact=False):
     root=Path(root);runs=runs.copy()
     if validation_only and any(str(c).startswith("test_") for c in runs):raise ValueError("Test columns forbidden in validation reports")
     if "init_mode" in runs:runs["init_mode"]=runs.init_mode.fillna("NA")
@@ -166,16 +166,24 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False)
                 order=np.argsort(archive["pair_id"])
                 reference[(row.dataset,int(row.split_seed),int(row.model_seed))]={k:archive[k][order] for k in ("pair_id","truth","prediction")}
     groups,ecdf,histograms,coverage,recomputed,paired,sources,calibration=[],[],[],[],[],[],[],[]
+    last_assignment, support_counts = None, None
+    partitions = ('train','val') if validation_only else ('test',) if compact else ('train','val','test')
     for _,row in runs.iterrows():
         meta={k:row[k] for k in keys}
         source_root=_source_root(root,row,combined)
         assignment=source_root/f"split_assignments_{int(row.split_seed)}.csv"
-        full=pd.read_csv(assignment) if assignment.is_file() else None
-        train=full[full.split=="train"] if full is not None else None
-        ni=int(full.movieId.max())+1 if full is not None else None
+        support_counts = None if not assignment.is_file() else support_counts
+        if assignment.is_file():
+            stat = assignment.stat()
+            identity = (stat.st_dev, stat.st_ino)
+            if identity != last_assignment or support_counts is None:
+                full = pd.read_csv(assignment, usecols=['userId', 'movieId', 'split'])
+                train = full[full.split == 'train']
+                support_counts = (int(full.movieId.max()) + 1, train.userId.value_counts(), train.movieId.value_counts())
+                last_assignment = identity
         dataset_manifest=source_root/'dataset_manifest.json'
         rating_range=json.loads(dataset_manifest.read_text()).get('documented_range') if dataset_manifest.is_file() else None
-        for part in (("train","val") if validation_only else ("train","val","test")):
+        for part in partitions:
             path=_archive(source_root,row,part)
             if path is None:continue
             if validation_only and "__test.npz" in path.name:raise ValueError("Test archive in validation report")
@@ -203,12 +211,14 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False)
                         for j in range(value.shape[1]):archive_columns[f"{name}_{j}"]=value[:,j]
                 if archive_columns:
                     frame=pd.concat([frame,pd.DataFrame(archive_columns)],axis=1)
-                if ni is not None:
+                if support_counts is not None:
+                    ni, user_counts, item_counts = support_counts
                     frame["userId"],frame["movieId"]=pair//ni,pair%ni
-                    frame["user_train_count"]=frame.userId.map(train.groupby("userId").size()).fillna(0).astype(int)
-                    frame["item_train_count"]=frame.movieId.map(train.groupby("movieId").size()).fillna(0).astype(int)
+                    frame["user_train_count"]=frame.userId.map(user_counts).fillna(0).astype(int)
+                    frame["item_train_count"]=frame.movieId.map(item_counts).fillna(0).astype(int)
                 token=f"{row.method}__split{int(row.split_seed)}__seed{int(row.model_seed)}__K{row.K}__{row.init_mode}__{part}"
-                _write(frame,tables/"per_pair"/(token+".csv.gz"))
+                if not compact:
+                    _write(frame,tables/"per_pair"/(token+".csv.gz"))
                 # Quantile bins are descriptive within each fitted predictor;
                 # they do not alter training, calibration or model selection.
                 bins=pd.qcut(frame.prediction,q=10,duplicates='drop')
@@ -277,6 +287,7 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False)
     from .publication import finish_report
     finish_report(root,report,runs,primary,plots=plots,smoke=smoke)
     manifest=dict(format="MBMF-V8-report",stage="validation_only" if validation_only else "locked_test",primary_metric=primary+"_RMSE",
+        compact=compact, prediction_partitions=list(partitions),
         test_used_for_selection=False,plots_generated=plots,smoke_only=smoke,
         renderer_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         single_split_caution="No independent-split CI when n=1; multi-split bars are SD",

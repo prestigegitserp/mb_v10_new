@@ -15,6 +15,7 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 VENDOR=ROOT/'vendor_core'
 REQUIRED_SHA='6da726cb155ab6ad291f5f608febc37f42d1c25ac3924910f56917908c1f124c'
 REPORT_PLOTS=True
+REPORT_PROTOCOL='common'
 DATASETS=('synthetic','jester','bookcrossing','ml-100k','ml-1m','ml-10m')
 
 def load_v8():
@@ -242,7 +243,14 @@ def run_final(pub,core,base,dsroot,args,scan_results=None):
         target=root/'final'/method/f'split_{split_seed}'
         print(f'\n[LOCKED TEST] {base.data.dataset} / {method} / split={split_seed}: {tag} K={cfg.core_config.latent_dims}',flush=True)
         locked=run_job(pub,core,cfg,target,args=args,extra={'type':'final','selected_by':'validation','job':tag})
-        locked.insert(0,'selected_search_job',tag);complete.append(locked)
+        source_split = int(r.get('transferred_from_split', split_seed))
+        cohort = json.loads((target/f'V8_PROTOCOL_{split_seed}.json').read_text(encoding='utf8'))
+        locked.insert(0,'selected_search_job',tag)
+        locked['selection_split_seed'] = source_split
+        locked['selection_scope'] = 'same_split' if source_split == split_seed else 'screening_transfer'
+        locked['test_pair_sha256'] = cohort['data_signature']['test_pair_sha256']
+        locked['test_labels_sha256'] = cohort['test_labels_sha256']
+        complete.append(locked)
     if complete:
         combined=pd.concat(complete,ignore_index=True,sort=False)
         combined.to_csv(root/'final_locked_test_all.csv',index=False)
@@ -496,6 +504,7 @@ def main(argv=None):
     ap.add_argument('command',choices=['plan','all','scan','final','test','main','ablation','ablation-fixed','kstudy','calibration','sparsity','density','temporal','convergence','audit','curves','self-test','report','ensemble','lossstudy','lossweights','refit','optimize'])
     ap.add_argument('--optimize-level',choices=['light','full'],default='full',help='optimize: size of the factor and loss-weight grids')
     ap.add_argument('--refit-monitor-fraction',type=float,default=.1,help='refit: share of VALIDATION kept out of training as a monitor set')
+    ap.add_argument('--report-refit-only', action='store_true', help='report: rebuild only the Refit statistics, workbook and figures')
     ap.add_argument('--loss-methods')
     ap.add_argument('--loss-parameters')
     ap.add_argument('--loss-grid',default=None,help='lossweights: comma-separated beta values (alpha=1-beta)')
@@ -525,6 +534,7 @@ def main(argv=None):
     ap.add_argument('--blend-methods',default='AutoRec,Method4',help='Two predeclared ensemble components; coefficient uses validation only')
     a=ap.parse_args(argv)
     if a.command=='test':a.command='final'
+    if a.report_refit_only and a.command != 'report':ap.error('--report-refit-only requires report')
     if a.scan_only and a.command!='scan':ap.error('--scan-only is only valid with scan')
     datasets=tuple(x.strip() for x in a.datasets.split(',') if x.strip())
     if set(datasets)-set(DATASETS):ap.error(f'Unknown datasets {set(datasets)-set(DATASETS)}')
@@ -546,10 +556,22 @@ def main(argv=None):
     if a.command=='report':
         import pandas as pd
         from .reporting import generate_report
-        protocol='common'
+        protocol=REPORT_PROTOCOL
         recipe=root/'V10_RECIPE.json'
-        if recipe.is_file():protocol=json.loads(recipe.read_text()).get('settings',{}).get('protocol','common')
+        if recipe.is_file():protocol=json.loads(recipe.read_text()).get('settings',{}).get('protocol',protocol)
         for ds in datasets:
+            if a.report_refit_only:
+                from .refit import rebuild as rebuild_refit
+                from .locking import study_lock
+                refit_root = root / ds / 'refit'
+                if not refit_root.is_dir():
+                    raise ValueError(f'No Refit folder at {refit_root}')
+                with study_lock(refit_root):
+                    status = rebuild_refit(root/ds, protocol, plots=REPORT_PLOTS)
+                if status is None:
+                    raise ValueError(f'No completed Refit runs with primary results at {refit_root}')
+                print(f'[REFIT REPORT] {ds}: {status["paired_runs"]}/{status["primary_runs"]} matched runs')
+                continue
             from .lossstudy import rebuild as rebuild_loss
             rebuild_loss(root/ds/'lossstudy',plots=REPORT_PLOTS)
             for file in sorted((root/ds).rglob('candidate_validation_runs.csv')):
@@ -574,10 +596,11 @@ def main(argv=None):
                 from .paper_tables import build as build_paper_tables
                 build_paper_tables(combined.parent,pd.read_csv(combined),protocol)
                 generate_report(combined.parent,pd.read_csv(combined),combined=True,plots=REPORT_PLOTS)
-            refit_table=root/ds/'refit'/'refit_locked_test_all.csv'
-            if refit_table.is_file():
-                from .paper_tables import build as build_paper_tables
-                build_paper_tables(refit_table.parent,pd.read_csv(refit_table),protocol+'+refit')
+            if (root/ds/'refit').is_dir():
+                from .refit import rebuild as rebuild_refit
+                from .locking import study_lock
+                with study_lock(root/ds/'refit'):
+                    rebuild_refit(root/ds, protocol, plots=REPORT_PLOTS)
             if (root/ds/'optimize'/'OPTIMIZE_TRIALS.csv').is_file():
                 from .optimize import summarise as optimize_summary, plots as optimize_plots
                 optimize_summary(root/ds/'optimize')
@@ -638,7 +661,9 @@ def main(argv=None):
             run_loss_study(pub,core,base,dsroot,a)
         if a.command=='refit':
             from .refit import run as run_refit
-            run_refit(pub,core,base,dsroot,a)
+            from .locking import study_lock
+            with study_lock(dsroot/'refit'):
+                run_refit(pub,core,base,dsroot,a)
         if a.command=='optimize':
             from .optimize import run as run_optimize
             run_optimize(pub,core,base,dsroot,a)

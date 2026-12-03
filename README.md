@@ -1,6 +1,6 @@
-# MBMF v10
+# MBMF 10.0.4
 
-Revised release built from the `v8` branch of `prestigegitserp/mb_v9`. Persian documentation:
+This release builds on the 10.0.3 archive. It includes dataset-specific validation candidates, paper baseline replay, and paired Refit reports. [راهنمای اجرای ۱۰.۰.۴](docs/RELEASE_10_0_4_FA.md)
 
 - [README_FA.md](README_FA.md) — install, the three main commands, outputs
 - [docs/ARGUMENTS_FA.md](docs/ARGUMENTS_FA.md) — every argument, profile budget and per-model setting
@@ -10,5 +10,5 @@ Revised release built from the `v8` branch of `prestigegitserp/mb_v9`. Persian d
 ```bash
 python -m pip install -r requirements.txt
 python -m pytest -q tests
-python paper_v10.py --stage all --profile light --datasets ml-1m --output ./results_v10/light_ml1m --device cuda
+python paper_v10.py --stage develop --profile light --protocol aemc-paper --datasets ml-1m --output ./results_v104/aemc_1m --include-refit
 ```

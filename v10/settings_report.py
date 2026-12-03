@@ -18,6 +18,7 @@ def _baselines(base):
         "MF / BiasMF": dict(
             model="MF = mu_train + p_u.q_i (mu fixed); BiasMF = mu + b_u + b_i + p_u.q_i",
             optimizer="Adam (mini-batch)", lr=base.biasmf.lr, weight_decay=base.biasmf.weight_decay,
+            factor_l2=getattr(base.biasmf, 'factor_l2', 0.), bias_l2=getattr(base.biasmf, 'bias_l2', 0.),
             batch_size=base.biasmf.batch_size, max_epochs=base.biasmf.max_epochs,
             eval_every=base.biasmf.eval_every, val_patience=base.biasmf.val_patience),
         "MBMF-F/C/N": dict(
@@ -45,7 +46,7 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "batch_size", "lr", "direction_lr", "bias_lr", "grad_clip", "mask_fraction",
                 "prediction_weight", "mechanism_auxiliary_weight", "reconstruction_weight",
                 "auxiliary_weight", "consistency_weight", "ensemble_mean_weight", "collaborative_l2",
-                "full_history_weight", "readout_mode", "history_signal", "probability_fit")
+                "full_history_weight", "readout_mode", "support_readout_strength", "history_signal", "probability_fit")
 
 
 def collect(base, args):

@@ -69,9 +69,36 @@ def test_sparsity_and_refit_are_applied_inside_isolated_workers(tmp_path):
     summary = pd.read_csv(root / 'refit/REFIT_VS_PRIMARY.csv')
     assert set(summary.method) == {'BiasMF', 'Method4'}
     assert (root / 'refit/PAPER_TABLE.md').is_file()
+    assert refit.best_epoch.eq(refit.refit_epochs).all()
+    assert set(refit.test_cohort_verification) == {'pairs_and_labels'}
+    report = json.loads((root / 'refit/REFIT_REPORT_STATUS.json').read_text())
+    assert report['paired_runs'] == report['primary_runs'] == 2
+    assert (root / 'refit/publication/research_tables.xlsx').is_file()
     # The refit never changes the frozen hyperparameters except the epoch schedule.
     for _, row in refit.iterrows():
         primary = json.loads(row.primary_config_key)['config']
         current = json.loads(row.config_key)['config']
         changed = {k for k in primary if primary.get(k) != current.get(k)}
-        assert changed <= {'max_epochs', 'eval_every', 'val_patience'}, changed
+        assert changed <= {'max_epochs', 'val_patience'}, changed
+
+
+def test_refit_reports_only_matched_seeds_on_an_interrupted_study(tmp_path, monkeypatch):
+    from v10.refit import rebuild
+    from v10 import reporting
+
+    monkeypatch.setattr(reporting, 'generate_report', lambda *args, **kwargs: None)
+    folder = tmp_path / 'refit'
+    folder.mkdir()
+    config = json.dumps({'config': {}})
+    rows = pd.DataFrame([dict(dataset='ml-1m', method='AutoRec', split_seed=1, model_seed=1,
+                              test_RMSE=.8, test_MAE=.6, config_key=config),
+                         dict(dataset='ml-1m', method='AutoRec', split_seed=2, model_seed=1,
+                              test_RMSE=.9, test_MAE=.7, config_key=config)])
+    rows.to_csv(tmp_path / 'final_locked_test_all.csv', index=False)
+    rows.iloc[[0]].assign(test_RMSE=.79, test_MAE=.59).to_csv(folder / 'refit_locked_test_all.csv', index=False)
+    status = rebuild(tmp_path, 'aemc-paper', plots=False)
+    summary = pd.read_csv(folder / 'REFIT_VS_PRIMARY.csv').iloc[0]
+    assert status['status'] == 'partial'
+    assert summary.paired_runs == 1 and summary.primary_runs == 2
+    assert summary.primary_test_RMSE == pytest.approx(.8)
+    assert summary.change_test_RMSE == pytest.approx(-.01)

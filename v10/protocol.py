@@ -24,7 +24,8 @@ def digest_tensors(*values):
     return digest.hexdigest()
 
 
-def validation_roles(data, settings, split_seed=2026, output=None, table_writer=None):
+def validation_roles(data, settings, split_seed=2026, output=None, table_writer=None, *, locked_test=False,
+                     input_content_sha256=None):
     """Keep original train/test. Split validation by *unique pair*, without Y.
 
     Selection, probability fit, probability early stopping are disjoint. The
@@ -66,6 +67,9 @@ def validation_roles(data, settings, split_seed=2026, output=None, table_writer=
                            train_and_test_preserved=True, assignment_uses_ratings=False,
                            validation_roles_split=settings.split_validation_roles,protocol=settings.protocol)
     out.v8_protocol["data_signature"] = data_signature(out)
+    if locked_test:
+        out.v8_protocol['test_labels_sha256'] = digest_tensors(out.test_ratings_raw)
+        out.v8_protocol['input_content_sha256'] = input_content_sha256
     if output is not None:
         root = Path(output)
         root.mkdir(parents=True, exist_ok=True)

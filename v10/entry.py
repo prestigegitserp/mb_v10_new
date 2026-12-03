@@ -43,6 +43,7 @@ def run(argv=None):
     parser.add_argument("--v8-ssd-budget-gb",type=float,default=64.)
     parser.add_argument("--v8-retain-candidates",choices=["all","metrics"],default="metrics")
     parser.add_argument("--v8-search-jobs-per-method",type=int)
+    parser.add_argument('--v8-paper-replay', action='store_true', help='Use the published baseline penalty grids')
     parser.add_argument("--v8-protocol",choices=["common","aemc-paper","autorec-paper","aemc-mcar","aemc-mnar"])
     parser.add_argument("--v8-ablation-set",choices=["core","full"])
     parser.add_argument("--v8-optimized",type=Path,help="OPTIMIZED_CONFIGS.json from the optimize stage")
@@ -77,6 +78,9 @@ def run(argv=None):
             else:
                 raise ValueError(f"Unknown or protected V8 study field: {key}")
     if options.v8_search_jobs_per_method is not None:study.search_jobs_per_method=options.v8_search_jobs_per_method
+    if options.v8_paper_replay:
+        study.search_profile = 'paper-replay'
+        study.search_jobs_per_method = 0
     if options.v8_protocol is not None:study.protocol=options.v8_protocol
     if options.v8_ablation_set is not None:study.ablation_set=options.v8_ablation_set
     if options.v8_optimized is not None:

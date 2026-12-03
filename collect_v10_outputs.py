@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Copy existing MBMF analysis artifacts without running any models.
+
+Each input can be a run folder (--output), a dataset folder inside a run, or
+the parent of several run folders. Only the Python standard library is needed.
+"""
+
+import argparse
+import csv
+import json
+import os
+import re
+import shutil
+from itertools import count
+from pathlib import Path
+
+
+DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
+RESULT_FILES = (
+    "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
+    "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",
+    "MANUSCRIPT_CHECKLIST.*", "V8_VALIDATION_AUDIT.json", "V8_STUDY_MODE.json",
+    "V8_PAPER_OUTPUTS.json", "V8_ENVIRONMENT.json", "dataset_manifest.json",
+    "PAIRED_BASELINES.csv", "PUBLISHED_TARGET_GAPS.csv",
+)
+REPORT_TABLES = (
+    "epoch_history.csv", "auxiliary_phase_history.csv", "training_budget.csv",
+    "candidate_resources.csv", "phase_and_execution_diagnostics.csv",
+    "conditional_errors.csv", "absolute_error_ecdf.csv", "residual_histogram.csv",
+    "point_prediction_calibration.csv", "probability_coverage.csv",
+    "selected_configurations.csv", "paper_reference_comparison.csv",
+    "recomputed_prediction_metrics.csv", "baseline_fidelity.csv",
+    "outer_split_means.csv", "selected_rmse_panel.csv", "plot_*.csv",
+    "search_budget.csv", "search_parameter_coverage.csv", "selection_trace.csv",
+    "hyperparameter_sensitivity.csv", "study_summary.csv", "study_configurations.csv",
+    "paired_baselines.csv", "published_target_gaps.csv", "refit*.csv",
+)
+AGGREGATES = {
+    "main": "main/locked_test_runs.csv",
+    "search": "search/hyperparameter_validation_all.csv",
+    "final": "final_locked_test_all.csv",
+    "refit": "refit/refit_locked_test_all.csv",
+    "ablations": "ablations/ablation_locked_test_runs.csv",
+    "lossweights": "lossweights/LOSS_WEIGHT_PROTOCOL.json",
+    "lossstudy": "lossstudy/loss_coefficient_validation.csv",
+    "optimize": "optimize/OPTIMIZATION_SUMMARY.csv",
+    "kstudy": "kstudy/all_fixed_k_locked_runs.csv",
+    "sparsity": "sparsity/SPARSITY_PROTOCOL.json",
+    "calibration": "calibration/calibration_locked_test_runs.csv",
+    "convergence": "convergence/publication/tables/study_all_runs.csv",
+    "synthetic_density": "synthetic_density/all_density_runs.csv",
+    "ensemble": "ensemble/ensemble_locked_test_runs.csv",
+}
+JOB_SCORES = ("candidate_validation_runs.csv", "locked_test_runs.csv")
+PRUNED_DIRS = {"attempts", "recovery", "cache", "checkpoints", "predictions",
+               "publication", "figures", "id_maps", "per_pair"}
+
+
+def discover_runs(source):
+    """Return (study root, dataset folder) pairs from one user input."""
+    if not source.is_dir():
+        raise ValueError(f"Input folder not found: {source}")
+
+    def has_output(folder):
+        if not folder.is_dir() or (folder / "V10_RECIPE.json").is_file():
+            return False
+        markers = ("main", "search", "final", "refit", "ablations", "publication", "temporal",
+                   "MANUSCRIPT_CHECKLIST.json", "PAPER_TABLE.csv", "final_locked_test_all.csv")
+        return any((folder / name).exists() for name in markers) or any(folder.glob("RUN_SETTINGS_*"))
+
+    def datasets_at(root):
+        root = root.resolve()
+        return [(root, root / name) for name in DATASETS if has_output(root / name)]
+
+    direct = datasets_at(source)
+    if direct:
+        return direct
+    if source.name in DATASETS and has_output(source):
+        return [(source.parent, source)]
+    found = [run for child in sorted(source.iterdir()) if child.is_dir() for run in datasets_at(child)]
+    if not found:
+        raise ValueError(f"No V10 dataset outputs found in {source} or its immediate run folders")
+    return found
+
+
+def select_run_files(root, datasets, tables_only):
+    selected = set()
+
+    def add(directory, patterns):
+        for pattern in patterns:
+            for path in directory.glob(pattern):
+                if path.is_file() and root in path.resolve().parents:
+                    selected.add(path)
+
+    def figures(directory):
+        add(directory, ("FIGURE_PROVENANCE.json", "*.csv"))
+        if tables_only:
+            return
+        by_stem = {}
+        for extension in (".svg", ".pdf", ".png"):
+            for path in directory.glob(f"*{extension}"):
+                if path.is_file() and root in path.resolve().parents:
+                    by_stem[path.stem] = path
+        selected.update(by_stem.values())
+
+    def report(directory):
+        publication = directory / "publication"
+        add(publication, ("*MANIFEST.json",))
+        add(publication / "tables", REPORT_TABLES)
+        if not tables_only:
+            add(directory, ("*.xlsx", "*.ods"))
+            add(publication, ("*.xlsx", "*.ods"))
+        figures(publication / "figures")
+        figures(directory / "figures")
+        figures(directory / "audit_figures")
+
+    def jobs(scope, stage, aggregate):
+        stage_name = stage.name
+        winners = set()
+        winner_file = stage / "validation_winners.csv"
+        if stage_name == "search" and winner_file.is_file():
+            with winner_file.open(encoding="utf-8-sig", newline="") as handle:
+                for row in csv.DictReader(handle):
+                    if row.get("scan_job"):
+                        winners.add(re.sub(r"[^a-zA-Z0-9_.=-]", "_", row["scan_job"]))
+        sampled = set()
+        complete_table = (scope / aggregate).is_file()
+        for directory, children, names in os.walk(stage):
+            children[:] = sorted(name for name in children if name not in PRUNED_DIRS)
+            if "V8_JOB_STATUS.json" not in names and not set(JOB_SCORES).intersection(names):
+                continue
+            job = Path(directory)
+            add(job, ("V8_JOB_STATUS.json", "V8_PROTOCOL_*.json"))
+            if not complete_table:
+                add(job, JOB_SCORES)
+            state_path = job / "V8_JOB_STATUS.json"
+            try:
+                status = json.loads(state_path.read_text(encoding="utf-8")).get("status")
+            except (OSError, ValueError, AttributeError):
+                status = None
+            if status in {"FAILED", "REPORT_FAILED", "RUNNING", "REPORT_PENDING"}:
+                add(job, (*JOB_SCORES, "V8_JOB_PROCESS.json", "V8_SPLIT_CACHE.json", "*.log"))
+            relative = job.relative_to(stage).parts
+            key = relative[0] if stage_name in {"final", "refit"} and relative else stage_name
+            inspect_job = key not in sampled or job.name in winners or status in {"FAILED", "REPORT_FAILED"}
+            if inspect_job:
+                sampled.add(key)
+                add(job, ("V8_ENVIRONMENT.json", "dataset_manifest.json", "config.json",
+                          "BASELINE_FIDELITY.*", "V8_EPOCH_METRICS.csv", "training_histories.json",
+                          "mechanisms/*/DEVICE_AND_STORAGE.json"))
+
+    add(root, ("V10_RECIPE.json", "V10_RECIPE_RUNS.jsonl", "*.log"))
+    if not tables_only:
+        add(root, ("*.xlsx", "*.ods"))
+    availability = {}
+    for dataset in sorted(datasets):
+        scopes = [dataset]
+        if (dataset / "temporal").is_dir():
+            scopes.append(dataset / "temporal")
+        for scope in scopes:
+            add(scope, RESULT_FILES)
+            report(scope)
+            aggregates = dict(AGGREGATES)
+            for stage in scope.glob("ablations_matched_K_*"):
+                if stage.is_dir():
+                    aggregates[stage.name] = f"{stage.name}/ablation_locked_test_runs.csv"
+            availability[scope.relative_to(root).as_posix()] = {
+                stage: (scope / path).is_file() for stage, path in aggregates.items()
+            }
+            for stage_name, aggregate in aggregates.items():
+                stage = scope / stage_name
+                if not stage.is_dir():
+                    continue
+                add(stage, ("*.csv", "*.json", "*.md", "*.jsonl"))
+                report(stage)
+                jobs(scope, stage, aggregate)
+            add(scope, ("kstudy/K_*/locked_test_runs.csv", "sparsity/keep_*/locked_test_runs.csv",
+                        "synthetic_density/density_*/locked_test_runs.csv",
+                        "convergence/publication/tables/study_all_runs.csv"))
+    return sorted(selected), availability
+
+
+def new_directory(requested):
+    """Keep any earlier collection intact when using the same output name again."""
+    candidate = requested
+    for number in count(2):
+        try:
+            candidate.mkdir(parents=True)
+            return candidate
+        except FileExistsError:
+            candidate = requested.with_name(f"{requested.name}_{number}")
+
+
+def copy_run(root, datasets, destination, tables_only):
+    sources, availability = select_run_files(root, datasets, tables_only)
+    copied, failures = [], []
+    for source in sources:
+        relative = source.relative_to(root)
+        target = destination / relative
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+            copied.append({"path": relative.as_posix(), "bytes": target.stat().st_size})
+        except OSError as error:
+            target.unlink(missing_ok=True)
+            failures.append({"path": relative.as_posix(), "error": str(error)})
+    total = sum(item["bytes"] for item in copied)
+    print(f"{destination}: {len(copied)} files, {total / 1_000_000:.2f} MB")
+    for error in failures:
+        print(f"  Copy failed: {error['path']} ({error['error']})")
+    return {"source": str(root), "destination": str(destination), "aggregate_files_present": availability,
+            "files": copied, "copy_errors": failures, "bytes": total}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--v1000", action="append", type=Path, default=[], metavar="FOLDER",
+                        help="V10.0.0 run or results folder. Repeat for more folders.")
+    parser.add_argument("--v1003", action="append", type=Path, default=[], metavar="FOLDER",
+                        help="V10.0.3 run or results folder. Repeat for more folders.")
+    parser.add_argument('--v1004', action='append', type=Path, default=[], metavar='FOLDER',
+                        help='V10.0.4 run or results folder. Repeat for more folders.')
+    parser.add_argument("--output", type=Path, default=Path("v10_analysis_copy"), metavar="FOLDER",
+                        help="Destination folder (default: ./v10_analysis_copy).")
+    parser.add_argument("--tables-only", action="store_true", help="Copy data, logs and metadata only.")
+    args = parser.parse_args(argv)
+    if not (args.v1000 or args.v1003 or args.v1004):
+        parser.error('Supply at least one of --v1000, --v1003, --v1004.')
+
+    studies = {}
+    try:
+        for version, folders in (('v10.0.0', args.v1000), ('v10.0.3', args.v1003), ('v10.0.4', args.v1004)):
+            for folder in folders:
+                for root, dataset in discover_runs(folder.expanduser().resolve()):
+                    studies.setdefault((version, root), set()).add(dataset)
+        output = args.output.expanduser().resolve()
+        if any(output == root or root in output.parents for _, root in studies):
+            raise ValueError("Choose a destination outside the selected run folders.")
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+
+    output = new_directory(output)
+    results = []
+    for (version, root), datasets in studies.items():
+        target = new_directory(output / version / root.name)
+        record = copy_run(root, datasets, target, args.tables_only)
+        results.append({"version": version, **record})
+    total = sum(result["bytes"] for result in results)
+    manifest = output / "COLLECTION_MANIFEST.json"
+    manifest.write_text(json.dumps({"runs": results, "total_bytes": total}, ensure_ascii=False,
+                                   indent=2) + "\n", encoding="utf-8")
+    print(f"Total: {total / 1_000_000:.2f} MB | {manifest}")
+    return int(any(result["copy_errors"] or not result["files"] for result in results))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

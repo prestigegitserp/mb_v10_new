@@ -32,9 +32,9 @@ def test_paper_profile_searches_one_split_and_tests_all_splits(tmp_path):
     assert _value(final, '--model-seeds') == '11,22'
     assert '--scan-only' in scan and final[2] == 'final'
     kstudy = next(c for _, s, c in commands if s == 'kstudy')
-    assert _value(kstudy, '--k') == '10,20,50'
+    assert _value(kstudy, '--k') == '10,20,32'
     loss = next(c for _, s, c in commands if s == 'lossweights')
-    assert _value(loss, '--loss-grid').count(',') == 10
+    assert _value(loss, '--loss-grid') == '0,0.25,0.5,0.75,0.9,0.95,1'
     # Baselines are never truncated unless the user explicitly asks.
     assert all('--v8-baseline-max-epochs' not in c for _, _, c in commands)
 
@@ -47,6 +47,19 @@ def test_include_refit_runs_after_test_on_all_splits(tmp_path):
     refit = commands[2][2]
     assert refit[2] == 'refit' and _value(refit, '--split-seeds') == '4101,4102,4103,4104,4105'
     assert _value(refit, '--refit-monitor-fraction') == '0.1'
+
+
+def test_baseline_paper_replay_goes_through_all_paper_splits(tmp_path):
+    args = ['--stage', 'all', '--profile', 'paper', '--protocol', 'aemc-paper', '--datasets', 'ml-1m',
+            '--baseline-paper-replay', '--include-refit', '--output', str(tmp_path)]
+    recipe, _ = resolve_recipe(parser().parse_args(args))
+    commands = build_commands(recipe)
+    assert [stage for _, stage, _ in commands] == ['scan', 'test', 'refit', 'report', 'audit']
+    scan = commands[0][2]
+    assert '--v8-paper-replay' in scan
+    assert _value(scan, '--methods') == 'AEMC-NE,AutoRec'
+    assert len(_value(scan, '--split-seeds').split(',')) == 20
+    assert _value(scan, '--split-seeds') == _value(commands[1][2], '--split-seeds')
 
 
 def test_dataset_budget_override_and_cli_precedence(tmp_path):
@@ -68,6 +81,20 @@ def test_saved_recipe_restores_and_rejects_scientific_changes(tmp_path):
     assert _value(command, '--v8-protocol') == 'aemc-paper'
     with pytest.raises(ValueError, match='fresh'):
         resolve_recipe(parser().parse_args(['--stage', 'test', '--output', str(tmp_path), '--protocol', 'common']))
+
+
+def test_optimize_output_can_join_study_before_scan(tmp_path):
+    path = tmp_path / 'V10_RECIPE.json'
+    path.write_text(json.dumps({'settings': {'optimized_configs': None}}))
+    output = str(tmp_path / 'OPTIMIZED_CONFIGS.json')
+    args = parser().parse_args(['--stage', 'scan', '--output', str(tmp_path), '--optimized-configs', output])
+    resolved, _ = resolve_recipe(args)
+    assert resolved.optimized_configs == output
+    manifest = tmp_path / 'ml-100k/search/V8_SEARCH_PLAN.json'
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text('{}')
+    with pytest.raises(ValueError, match='fresh'):
+        resolve_recipe(args)
 
 
 def test_smoke_uses_quick_scan_and_test(tmp_path):

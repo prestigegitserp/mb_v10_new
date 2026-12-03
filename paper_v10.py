@@ -25,7 +25,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 DATASETS = ('synthetic', 'ml-100k', 'ml-1m', 'ml-10m', 'jester', 'bookcrossing')
-STAGES = ('plan', 'smoke', 'scan', 'test', 'develop', 'optimize', 'refit', 'lossweights', 'ablation', 'kstudy', 'sparsity',
+STAGES = ('plan', 'smoke', 'scan', 'test', 'develop', 'optimize', 'refit', 'report-refit', 'lossweights', 'ablation', 'kstudy', 'sparsity',
           'calibration', 'density', 'report', 'status', 'audit', 'all',
           # optional, not part of `all`
           'lossstudy', 'ablation-fixed', 'convergence', 'temporal', 'curves')
@@ -36,9 +36,10 @@ ALL_SEQUENCE = ['scan', 'test', 'lossweights', 'ablation', 'kstudy', 'sparsity',
 BUDGET_KEYS = ('split_seeds', 'model_seeds', 'k', 'search_jobs_per_method', 'max_epochs', 'steps_per_epoch',
                'kstudy_k', 'keep_rates', 'loss_grid', 'loss_refine_step', 'ablation_set', 'search_split_count')
 DEFAULTS = dict(profile='light', protocol='common', datasets='ml-100k', data_root='./datasets', device='auto',
-                threads=4, storage='auto', host_budget_mb=512, ssd_budget_gb=8., cache_dir='./v10_cache',
+                threads=4, storage='auto', host_budget_mb=512, ssd_budget_gb=64., cache_dir='./v10_cache',
                 no_plots=False, epoch_train_rmse='test-only', deterministic=False, include_temporal=False,
-                search_all_splits=False, include_refit=False, refit_monitor_fraction=.1)
+                search_all_splits=False, include_refit=False, refit_monitor_fraction=.1,
+                baseline_paper_replay=False)
 FLEXIBLE = {'stage', 'dry_run', 'resume', 'loss_methods', 'no_plots', 'threads', 'storage', 'host_budget_mb',
             'ssd_budget_gb', 'cache_dir', 'device', 'epoch_train_rmse', 'output', 'include_temporal',
             'include_refit'}
@@ -59,6 +60,8 @@ def parser():
     p.add_argument('--k', help='latent dimension(s) of the factor models in scan/final')
     p.add_argument('--methods', help='subset, e.g. Method7,AutoRec,AEMC-NE,BiasMF')
     p.add_argument('--search-jobs-per-method', type=int, help='validation search budget per method')
+    p.add_argument('--baseline-paper-replay', action='store_true', default=None,
+                   help='AutoRec/AEMC-NE published penalty grids on each paper-protocol split')
     p.add_argument('--max-epochs', type=int, help='epoch cap of Methods 1-8 (baselines keep their own caps)')
     p.add_argument('--steps-per-epoch', type=int, help='masked optimizer steps per epoch of Methods 1-7')
     p.add_argument('--baseline-max-epochs', type=int, help='optional cap for MF/BiasMF/MBMF/AutoRec/AEMC-NE (default: none)')
@@ -111,11 +114,14 @@ def command_text(command):
 def resolve_recipe(a):
     given = vars(a).copy()
     root = a.output.resolve()
-    if given.get('data_root') is not None:
-        given['data_root'] = str(Path(given['data_root']).resolve())
+    for key in ('data_root', 'optimized_configs'):
+        if given.get(key) is not None:
+            given[key] = str(Path(given[key]).resolve())
     path = root / 'V10_RECIPE.json'
     saved = json.loads(path.read_text())['settings'] if path.is_file() else {}
     for key, value in given.items():
+        if key == 'optimized_configs' and saved.get(key) is None and not any(root.glob('*/search/V8_SEARCH_PLAN.json')):
+            continue
         if key not in FLEXIBLE and value is not None and key in saved and value != saved[key]:
             raise ValueError(f'Existing study has {key}={saved[key]!r}; choose a fresh --output for {value!r}')
     values = {**saved, **{k: v for k, v in given.items() if v is not None}}
@@ -124,6 +130,17 @@ def resolve_recipe(a):
     for key, value in DEFAULTS.items():
         if values.get(key) is None:
             values[key] = value
+    if values['baseline_paper_replay']:
+        protocol = values['protocol']
+        if protocol not in ('aemc-paper', 'autorec-paper'):
+            raise ValueError('Paper baseline replay requires --protocol aemc-paper or autorec-paper')
+        if not values.get('methods'):
+            values['methods'] = 'AEMC-NE,AutoRec' if protocol == 'aemc-paper' else 'AutoRec'
+        values['search_all_splits'] = True
+        if values.get('split_seeds') is None:
+            values['split_seeds'] = budgets()['protocols'][protocol]['recommended_split_seeds']
+        if values.get('model_seeds') is None:
+            values['model_seeds'] = '11'
     if saved and a.stage == 'smoke' and not saved.get('quick', False):
         raise ValueError('Smoke and research runs require separate --output folders')
     values['quick'] = a.stage == 'smoke' or bool(saved.get('quick', False))
@@ -131,6 +148,8 @@ def resolve_recipe(a):
         raise ValueError('Smoke cannot use the paper profile')
     if values['threads'] < 1 or values['host_budget_mb'] < 0 or values['ssd_budget_gb'] <= 0:
         raise ValueError('Invalid resource budget')
+    if not 0 < values['refit_monitor_fraction'] < 1:
+        raise ValueError('Refit monitor fraction must be in (0,1)')
     for key in ('max_epochs', 'baseline_max_epochs', 'steps_per_epoch'):
         if values.get(key) is not None and values[key] < 1:
             raise ValueError(key + ' must be positive')
@@ -172,6 +191,8 @@ def build_commands(a):
                   '--v8-storage', a.storage, '--v8-host-budget-mb', str(a.host_budget_mb),
                   '--v8-ssd-budget-gb', str(a.ssd_budget_gb), '--v8-cache-dir', a.cache_dir,
                   '--v8-retain-candidates', 'metrics', '--v8-ablation-set', str(b['ablation_set'])]
+        if a.baseline_paper_replay:
+            common += ['--v8-paper-replay']
         if a.methods:
             common += ['--methods', a.methods]
         if getattr(a, 'optimized_configs', None):
@@ -193,7 +214,7 @@ def build_commands(a):
         if a.loss_methods:
             common += ['--loss-methods', a.loss_methods]
         if a.stage == 'all':
-            requested = list(ALL_SEQUENCE)
+            requested = ['scan', 'test', 'report', 'audit'] if a.baseline_paper_replay else list(ALL_SEQUENCE)
         elif a.stage in ('develop', 'smoke'):
             requested = ['scan', 'test']
         else:
@@ -205,7 +226,7 @@ def build_commands(a):
         if a.stage == 'all' and a.include_temporal and dataset.startswith('ml-'):
             requested.insert(-2, 'temporal')
         for stage in requested:
-            command = {'test': 'final'}.get(stage, stage)
+            command = {'test': 'final', 'report-refit': 'report'}.get(stage, stage)
             scope = stage in SEARCH_SCOPE
             seeds_args = ['--split-seeds', search_splits if scope else ','.join(splits),
                           '--model-seeds', search_seeds if scope else ','.join(seeds)]
@@ -213,7 +234,7 @@ def build_commands(a):
             extra = ['--k', str(k)]
             # TRAIN RMSE at every validation tick: by default only for the final
             # TEST models (TRAIN/VAL learning curves for the paper); search stays fast.
-            train_curves = (stage == 'test') if a.epoch_train_rmse == 'test-only' else bool(a.epoch_train_rmse)
+            train_curves = (stage in ('test', 'refit')) if a.epoch_train_rmse == 'test-only' else bool(a.epoch_train_rmse)
             extra += ['--epoch-train-rmse' if train_curves else '--no-epoch-train-rmse']
             if stage == 'scan':
                 extra += ['--scan-only']
@@ -223,6 +244,8 @@ def build_commands(a):
                 extra += ['--loss-grid', str(b['loss_grid']), '--loss-refine-step', str(b['loss_refine_step'])]
             if stage == 'refit':
                 extra += ['--refit-monitor-fraction', str(a.refit_monitor_fraction)]
+            if stage == 'report-refit':
+                extra += ['--report-refit-only']
             if stage == 'optimize':
                 extra += ['--optimize-level', a.optimize_level or ('full' if a.profile == 'paper' else 'light')]
             if command not in ('plan', 'report', 'curves', 'audit'):
@@ -260,7 +283,7 @@ def main(argv=None):
     print_recipe(a)
     if not a.dry_run:
         a.output.mkdir(parents=True, exist_ok=True)
-        if not recipe_path.exists():
+        if not recipe_path.exists() or given.optimized_configs is not None:
             settings = {k: str(v) if isinstance(v, Path) else v for k, v in vars(a).items() if k not in FLEXIBLE}
             settings.update({k: getattr(a, k) for k in ('data_root', 'cache_dir', 'device', 'threads', 'storage',
                                                         'host_budget_mb', 'ssd_budget_gb', 'no_plots', 'epoch_train_rmse')})

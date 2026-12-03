@@ -1,7 +1,7 @@
-"""MBMF v10: revised release built from the v8 branch (models of Methods 1-8 unchanged)."""
+"""MBMF 10.0.4, based on the archived 10.0.3 research release."""
 import warnings as _warnings
 
-__version__ = "10.0.0"
+__version__ = "10.0.4"
 
 # Applied in the main process and in every isolated job worker: these warnings
 # repeat thousands of times and carry no information about the experiment.

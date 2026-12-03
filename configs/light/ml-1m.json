@@ -11,10 +11,11 @@
   "models": {
     "Method1": {
       "hidden_dim": 256,
-      "batch_size": 4096
+      "batch_size": 4096,
+      "collaborative_l2": 400.0
     },
     "Method2": {
-      "hidden_dim": 256,
+      "hidden_dim": 128,
       "batch_size": 4096
     },
     "Method3": {
@@ -26,16 +27,21 @@
       "batch_size": 4096
     },
     "Method5": {
-      "hidden_dim": 256,
+      "hidden_dim": 128,
       "batch_size": 4096
     },
     "Method6": {
-      "hidden_dim": 256,
-      "batch_size": 4096
+      "hidden_dim": 128,
+      "batch_size": 4096,
+      "history_signal": "raw",
+      "collaborative_l2": 100.0
     },
     "Method7": {
-      "hidden_dim": 256,
-      "batch_size": 4096
+      "hidden_dim": 128,
+      "batch_size": 4096,
+      "history_signal": "residual",
+      "collaborative_l2": 100.0,
+      "ensemble_mean_weight": 0.5
     }
   },
   "baseline_overrides": {
@@ -44,13 +50,13 @@
       "element_hidden_dim": 200,
       "warm_start_epochs": 0,
       "element_lr_scale": 0.1,
-      "lambda_main": 100.0,
-      "lambda_element": 100.0,
+      "lambda_main": 200.0,
+      "lambda_element": 200.0,
       "lr": 0.001
     },
     "autorec": {
       "hidden_dim": 500,
-      "lambda_l2": 100.0,
+      "lambda_l2": 300.0,
       "optimizer": "rprop",
       "lr": 0.01
     }
