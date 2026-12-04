@@ -173,7 +173,8 @@ def scan_dataset(pub,core,base,dsroot,args):
         'base_configuration_fingerprint':fingerprint_config(base),
         'search_jobs_per_method_limit':base.v8.search_jobs_per_method,'grid_truncated':bool(base.v8.search_jobs_per_method),
         'excluded_from_search':['train_fraction','synthetic_density','dataset-sensitive tests'],
-        'selection_rule':'mean val_RMSE across identical split/model seeds; never test metrics'}
+        'selection_metric':'val_selection_RMSE',
+        'selection_rule':'mean validation selection RMSE across identical split/model seeds; conditional response uses cross-fit scores'}
     plan_file=target/'V8_SEARCH_PLAN.json'
     if plan_file.is_file() and json.loads(plan_file.read_text())!=declaration:
         raise ValueError('Different search plan at existing output; choose a new --output')
@@ -202,7 +203,8 @@ def scan_dataset(pub,core,base,dsroot,args):
             set(table.model_seed) != set(declaration['model_seeds'])):
         raise ValueError('Validation results do not use the declared split and model seeds')
     table.to_csv(target/'hyperparameter_validation_all.csv',index=False)
-    winners,ranked=select_validation_winners(table,len(base.core_config.split_seeds),len(base.core_config.model_seeds))
+    metric = declaration['selection_metric']
+    winners,ranked=select_validation_winners(table,len(base.core_config.split_seeds),len(base.core_config.model_seeds),metric=metric)
     winners.to_csv(target/'validation_winners.csv',index=False)
     json_write(target/'best_configurations.json', {
         'selected_on':'validation only','test_used':False,
@@ -211,7 +213,7 @@ def scan_dataset(pub,core,base,dsroot,args):
                    for _,r in winners.iterrows()]})
     ranked.to_csv(target/'validation_ranked_configs.csv',index=False)
     if REPORT_PLOTS:plot_validation_landscape(target/'validation_ranked_configs.csv',target/'figures')
-    json_write(target/'validation_selection_manifest.json',{'rule':'FOR EACH OUTER SPLIT: min mean val RMSE across matching model seeds, tie val std, K, tag, config_key','test_seen':False,
+    json_write(target/'validation_selection_manifest.json',{'rule':'FOR EACH OUTER SPLIT: min mean validation selection RMSE across matching model seeds, tie val std, K, tag, config_key','selection_metric':metric,'test_seen':False,
       'selected_split_configs':[{'method':str(r.method),'split_seed':int(r.split_seed),'scan_job':str(r.scan_job),'K':None if pd.isna(r.K) else int(r.K),'init_mode':str(r.init_mode),'val_mean':float(r.val_mean),'n_model_seeds':int(r.n)} for _,r in winners.iterrows()]})
     from .search_report import generate_search_report
     generate_search_report(target,table,winners,ranked,plots=base.auto_generate_plots)

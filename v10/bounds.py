@@ -10,7 +10,8 @@ from .numerics import smooth_gain
 @torch.no_grad()
 def structural_bounds(model,data,u,i):
     if (not hasattr(model,'inner') and
-        (model.cfg.adaptive_readout or float(model.geometry_scale)!=1.)):
+        (model.cfg.adaptive_readout or float(model.geometry_scale)!=1. or
+         (model.cfg.conditional_response and bool(model.conditional_fitted)))):
         # Pair-dependent gates and validation attenuation require a conservative
         # structural interval; this is explicitly distinct from a rating CI.
         return np.full(tuple(u.shape),model.lo),np.full(tuple(u.shape),model.hi)

@@ -32,6 +32,11 @@ def scatter_sum(x, ids, size):
     return x.new_zeros(shape).index_add(0, ids, x)
 
 
+def rating_curvature(ratings, midpoint, half_range):
+    """Separate the strength of a rating from its signed deviation."""
+    return ((ratings-midpoint)/half_range).square() - .5
+
+
 def entity_statistics(ids, y, size, lo, hi, times=None, residual=None, bins=5,counts=None):
     n = (torch.bincount(ids, minlength=size) if counts is None else counts).to(y.dtype)
     safe = n.clamp_min(1)
@@ -141,7 +146,8 @@ class MaskSampler:
 class HistoryEncoder(nn.Module):
     """Sparse equivalent of value+mask first-layer encoding, with fixed hidden width."""
     def __init__(self, inputs, hidden, k, *, degree_gate=True, residual_skip=True, count_tau=10.0,
-                 activation="gelu", normalization="layernorm", pooling_power=0.5, depth=1):
+                 activation="gelu", normalization="layernorm", pooling_power=0.5, depth=1,
+                 quadratic=False):
         super().__init__()
         self.value = nn.Embedding(inputs, hidden)
         self.mask = nn.Embedding(inputs, hidden)
@@ -151,6 +157,9 @@ class HistoryEncoder(nn.Module):
         with torch.random.fork_rng(devices=[]):
             self.statistics = nn.Linear(2,k,bias=False)
             nn.init.zeros_(self.statistics.weight)
+            if quadratic:
+                self.curvature = nn.Embedding(inputs, hidden)
+                nn.init.zeros_(self.curvature.weight)
         if activation not in ("gelu", "sigmoid", "relu", "tanh") or normalization not in ("layernorm", "none") or not 0<=pooling_power<=1:
             raise ValueError("Invalid encoder family")
         self.pooling_power=pooling_power
@@ -180,11 +189,14 @@ class HistoryEncoder(nn.Module):
                 hidden = hidden + block(hidden)
         return hidden
 
-    def forward(self, owners, counterparts, residual, count, entities, *, return_hidden=False):
+    def forward(self, owners, counterparts, residual, count, entities, *, return_hidden=False, curvature=None):
         if getattr(self,"_v8_sparse_history",True):
             from .aggregation import sparse_encoder_forward
-            return sparse_encoder_forward(self,owners,counterparts,residual,count,entities,return_hidden=return_hidden)
+            return sparse_encoder_forward(self, owners, counterparts, residual, count, entities,
+                                          return_hidden=return_hidden, curvature=curvature)
         values = self.value(counterparts)*residual[:, None]+self.mask(counterparts)
+        if curvature is not None:
+            values = values + self.curvature(counterparts)*curvature[:, None]
         pooled = scatter_sum(values, owners, entities)/count.clamp_min(1).pow(self.pooling_power)[:, None]
         hidden=self.refine(self.network[1](self.network[0](pooled)))
         code=self.network[2](hidden)

@@ -59,9 +59,12 @@ def _unadjusted_mean(model, history, state, users, items, geometric):
     from .aggregation import pair_dot
     chunk=getattr(cfg,'pair_dot_chunk',32768)
     cu, ci = history.user_counts[users], history.item_counts[items]
-    signal, item_weight = combine_views(model, pair_dot(zu,du.weight,users,items,chunk),
-                                        pair_dot(zi,di.weight,items,users,chunk), cu, ci)
+    user_signal = pair_dot(zu,du.weight,users,items,chunk)
+    item_signal = pair_dot(zi,di.weight,items,users,chunk)
+    signal, item_weight = combine_views(model, user_signal, item_signal, cu, ci)
     views = {} if item_weight is None else {'item_view_weight': item_weight}
+    if cfg.conditional_response:
+        views['decoder_view_difference'] = (item_signal-user_signal).tanh()
     decoder=base+model.width*signal
     anchor=decoder.clamp(model.lo,model.hi)
     if cfg.readout_mode == 'decoder':

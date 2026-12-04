@@ -28,7 +28,8 @@ def audit_selection(root):
             if set(scans.split_seed) != splits or (seeds is not None and set(scans.model_seed) != set(seeds)):
                 errors.append('Validation rows use different split or model seeds from the study')
             seed_count = len(seeds) if seeds is not None else int(recorded.n.max())
-            best, _ = select_validation_winners(scans, len(splits), seed_count)
+            best, _ = select_validation_winners(scans, len(splits), seed_count,
+                                                metric=plan.get('selection_metric', 'val_RMSE'))
             fields = list(REPLICATE_KEY) + ['val_mean', 'n']
             paired = recorded[fields].merge(best[fields], on=list(REPLICATE_KEY), how='outer',
                                              validate='one_to_one', indicator=True)

@@ -214,7 +214,7 @@ def _train_mean(pub, model, data, trace):
     loo_history = None
     if cfg.loo_reconstruction_weight and cfg.prediction_weight:
         from .leave_one_out import LeaveOneOutHistory
-        loo_history = LeaveOneOutHistory(data, sampler.inverse)
+        loo_history = LeaveOneOutHistory(data, sampler.inverse, quadratic=cfg.quadratic_history)
         loo_generator = torch.Generator()
     best, best_epoch, best_state, wait = float("inf"), 0, None, 0
     history = []
@@ -651,6 +651,9 @@ def train_v8(pub, model, data, config, study):
         # convex response to every member, preserving mixture/point consistency.
         from .response import fit_response
         result['v8_response'] = fit_response(model,data)
+        if model.cfg.conditional_response:
+            from .conditional_response import fit
+            result['v8_response']['conditional'] = fit(model, data)
         if isinstance(model, Method7):
             if model.cfg.probability_fit:
                 result["v8_probability"] = fit_probability(model, data)

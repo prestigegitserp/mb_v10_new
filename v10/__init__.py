@@ -1,7 +1,7 @@
-"""MBMF 10.0.4, based on the archived 10.0.3 research release."""
+"""MBMF 10.0.5."""
 import warnings as _warnings
 
-__version__ = "10.0.4"
+__version__ = "10.0.5"
 
 # Applied in the main process and in every isolated job worker: these warnings
 # repeat thousands of times and carry no information about the experiment.

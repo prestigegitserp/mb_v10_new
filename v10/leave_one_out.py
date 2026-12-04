@@ -2,11 +2,12 @@
 
 import torch
 
+from .history import rating_curvature
 from .readout import combine_views
 
 
 class LeaveOneOutHistory:
-    def __init__(self, data, pair_index):
+    def __init__(self, data, pair_index, *, quadratic=False):
         self.users, self.items = data.train_users, data.train_items
         self.ratings = data.train_ratings_raw
         self.pair_index = pair_index
@@ -16,19 +17,22 @@ class LeaveOneOutHistory:
         self.pair_count = torch.bincount(pair_index)
         mid, width = (data.rating_min+data.rating_max)/2, data.rating_max-data.rating_min
         centered = (self.ratings-mid)/width
-        self.pair_sum = centered.new_zeros(len(self.pair_count)).index_add_(0, pair_index, centered)
+        channels = [centered, torch.ones_like(centered)]
+        if quadratic:
+            channels.append(rating_curvature(self.ratings, mid, width/2))
+        self.pair_sums = [signal.new_zeros(len(self.pair_count)).index_add_(0, pair_index, signal)
+                          for signal in channels]
         indices = torch.stack((self.users, self.items))
-        values = torch.sparse_coo_tensor(indices, centered, shape).coalesce()
-        observed = torch.sparse_coo_tensor(indices, torch.ones_like(centered), shape).coalesce()
-        self.by_user = (values, observed)
-        self.by_item = (values.transpose(0, 1).coalesce(), observed.transpose(0, 1).coalesce())
+        self.by_user = [torch.sparse_coo_tensor(indices, signal, shape).coalesce() for signal in channels]
+        self.by_item = [matrix.transpose(0, 1).coalesce() for matrix in self.by_user]
 
-    def _hidden(self, encoder, source, owner, counterpart, degree, count, value):
-        value_matrix, observed_matrix = source
-        pooled = (torch.sparse.mm(value_matrix, encoder.value.weight)
-                  + torch.sparse.mm(observed_matrix, encoder.mask.weight))
-        remaining = pooled[owner] - value[:, None]*encoder.value.weight[counterpart]
-        remaining = remaining - count[:, None]*encoder.mask.weight[counterpart]
+    def _hidden(self, encoder, source, owner, counterpart, degree, removed):
+        weights = [encoder.value.weight, encoder.mask.weight]
+        if hasattr(encoder, 'curvature'):
+            weights.append(encoder.curvature.weight)
+        pooled = sum(torch.sparse.mm(matrix, weight) for matrix, weight in zip(source, weights, strict=True))
+        contribution = sum(value[:, None]*weight[counterpart] for value, weight in zip(removed, weights, strict=True))
+        remaining = pooled[owner] - contribution
         # A cold history is mathematically zero. Avoid cancellation roundoff
         # when removing the only pair in an otherwise empty row.
         remaining = remaining.masked_fill(degree[:, None] == 0, 0.)
@@ -38,10 +42,11 @@ class LeaveOneOutHistory:
     def predict(self, model, selected):
         u, i = self.users[selected], self.items[selected]
         pair = self.pair_index[selected]
-        count, value = self.pair_count[pair], self.pair_sum[pair]
+        count = self.pair_count[pair]
+        removed = [sums[pair] for sums in self.pair_sums]
         cu, ci = self.user_count[u]-count, self.item_count[i]-count
-        zu = self._hidden(model.user_encoder, self.by_user, u, i, cu, count, value)
-        zi = self._hidden(model.item_encoder, self.by_item, i, u, ci, count, value)
+        zu = self._hidden(model.user_encoder, self.by_user, u, i, cu, removed)
+        zi = self._hidden(model.item_encoder, self.by_item, i, u, ci, removed)
         user_signal = (zu*model.wide_user_decoder.weight[i]).sum(-1)
         item_signal = (zi*model.wide_item_decoder.weight[u]).sum(-1)
         signal, _ = combine_views(model, user_signal, item_signal, cu, ci)

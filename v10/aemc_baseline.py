@@ -100,6 +100,10 @@ class AEMCNE(nn.Module):
             if cache is None or cache.device!=data.train_users.device:
                 cache=torch.sparse_coo_tensor(torch.stack([data.train_items,data.train_users]),
                     data.train_ratings_raw,(data.num_items,data.num_users),device=data.train_users.device).coalesce()
+                cells = data.num_items*data.num_users
+                if (cache.device.type == 'cpu' and cells*cache.element_size() <= 96*1024**2
+                        and cache._nnz()*32 >= cells):
+                    cache = cache.to_dense()
                 data._v8_aemc_raw_matrix=cache
             raw=cache
         else:
@@ -108,11 +112,17 @@ class AEMCNE(nn.Module):
             local=lookup[data.train_items];keep=local>=0
             raw=torch.sparse_coo_tensor(torch.stack([local[keep],data.train_users[keep]]),
                 data.train_ratings_raw[keep],(len(items),data.num_users),device=items.device).coalesce()
-        hidden=activate(torch.sparse.mm(raw,self.encoder.weight.T)+self.encoder.bias,self.cfg.main_activation)
+        weight = self.encoder.weight.T
+        projected = torch.sparse.mm(raw, weight) if raw.is_sparse else raw @ weight
+        hidden=activate(projected+self.encoder.bias,self.cfg.main_activation)
         if items is None and not self.training:self._eval_hidden=(id(data),hidden)
         return hidden
 
     def _h(self,z):
+        if self.cfg.element_activation == 'relu' and z.device.type == 'cpu' and len(z) >= 32768:
+            from .scalar_relu import scalar_relu
+            output = scalar_relu(z, self.element1.weight[:, 0], self.element1.bias, self.element2.weight[0])
+            return output + self.element2.bias[0] + self.cfg.element_skip*z
         return self.element2(activate(self.element1(z[:,None]),self.cfg.element_activation))[:,0]+self.cfg.element_skip*z
 
     def predict_raw_pairs(self,data,u,i):
@@ -123,6 +133,36 @@ class AEMCNE(nn.Module):
         main=self.encoder.weight.square().sum()+self.decoder.weight.square().sum()
         element=self.element1.weight.square().sum()+self.element2.weight.square().sum()
         return self.cfg.lambda_main*main+self.cfg.lambda_element*element
+
+
+def _observed_backward(model, hidden, users, items, ratings, scale, population, chunk_size):
+    """Stream the scalar network and apply its input gradient to the encoder once."""
+    from .aggregation import pair_dot
+
+    linear = pair_dot(hidden, model.decoder.weight, items, users,
+                      min(chunk_size, 32768)) + model.decoder.bias[users]
+    regularization = model.penalty()/population
+    if not torch.isfinite(regularization):
+        raise FloatingPointError('Nonfinite AEMC penalty')
+    if model.cfg.element_activation == 'relu' and linear.device.type == 'cpu' and len(linear) >= 32768:
+        sse = (model._h(linear)-ratings).square().sum()
+        if not torch.isfinite(sse):
+            raise FloatingPointError('Nonfinite AEMC observed error')
+        (scale/population*sse+regularization).backward()
+        return float(sse.detach())
+    gradient = torch.empty_like(linear)
+    sse = 0.
+    for start in range(0, len(linear), chunk_size):
+        sl = slice(start, start+chunk_size)
+        z = linear[sl].detach().requires_grad_(True)
+        squared = (model._h(z)-ratings[sl]).square().sum()
+        if not torch.isfinite(squared):
+            raise FloatingPointError('Nonfinite AEMC observed error')
+        (scale/population*squared).backward()
+        gradient[sl] = z.grad
+        sse += float(squared.detach())
+    torch.autograd.backward((linear, regularization), (gradient, None))
+    return sse
 
 
 def train_aemcne(pub,model,data,cfg,chunk_size=8192):
@@ -204,18 +244,10 @@ def train_aemcne(pub,model,data,cfg,chunk_size=8192):
             opt.zero_grad(set_to_none=True)
             # Uniform item minibatches estimate the complete observed SSE;
             # normalization is global, not the random number of batch ratings.
-            slices=range(0,size,chunk_size)
-            for number,begin in enumerate(slices):
-                span = slice(begin, min(begin+chunk_size, size))
-                ix = span if index is None else index[span]
-                u=data.train_users[ix]
-                z=(hidden[local[ix]]*model.decoder.weight[u]).sum(-1)+model.decoder.bias[u]
-                squared=(model._h(z)-data.train_ratings_raw[ix]).square().sum()
-                loss=scale*squared/n
-                if number==0:loss=loss+model.penalty()/n
-                if not bool(torch.isfinite(loss)):raise FloatingPointError("Nonfinite AEMC objective")
-                loss.backward(retain_graph=number<len(slices)-1)
-                sse_epoch+=float(squared.detach());targets_seen+=len(u)
+            selection = slice(None) if index is None else index
+            sse_epoch += _observed_backward(model, hidden, data.train_users[selection], local[selection],
+                                            data.train_ratings_raw[selection], scale, n, chunk_size)
+            targets_seen += size
             _finite_gradients(model);opt.step();steps+=1
         if epoch==1 or epoch%cfg.eval_every==0 or epoch==cfg.max_epochs:
             model.eval();value=float(pub.evaluate_publication_model(model,data,"val",metric_cfg=metric)["RMSE"])

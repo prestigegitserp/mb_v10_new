@@ -46,7 +46,8 @@ def test_adaptive_decoder_views_start_at_the_equal_mix():
     assert gated.view_readout.grad.abs().sum() > 0
 
 
-def test_leave_one_out_matches_an_explicit_mask_including_duplicate_ratings():
+@pytest.mark.parametrize('quadratic', [False, True])
+def test_leave_one_out_matches_an_explicit_mask_including_duplicate_ratings(quadratic):
     from v10.leave_one_out import LeaveOneOutHistory
 
     torch.set_num_threads(1)
@@ -55,20 +56,24 @@ def test_leave_one_out_matches_an_explicit_mask_including_duplicate_ratings():
         value = getattr(data, attribute)
         setattr(data, attribute, torch.cat([value, value[:1]]))
     cfg = small('Method7', readout_mode='decoder', history_signal='centered', full_history_weight=0.,
-                loo_reconstruction_weight=.5, adaptive_view_readout=True)
+                loo_reconstruction_weight=.5, adaptive_view_readout=True, quadratic_history=quadratic)
     model = instantiate(data, cfg, 27).eval()
+    if quadratic:
+        with torch.no_grad():
+            for encoder in (model.user_encoder, model.item_encoder):
+                encoder.curvature.weight.normal_(std=.03)
     pairs = data.train_users*data.num_items+data.train_items
     _, inverse = pairs.unique(return_inverse=True)
     selected = torch.tensor([0])
     included = pairs != pairs[0]
-    loo = LeaveOneOutHistory(data, inverse)
+    loo = LeaveOneOutHistory(data, inverse, quadratic=quadratic)
     direct = loo.predict(model, selected)
     h = model.history(included)
     explicit = model.predict(h, model.prepare(h), data.train_users[:1], data.train_items[:1])[0]
     margin = cfg.mean_interior_epsilon * model.width
     torch.testing.assert_close(direct.clamp(model.lo+margin, model.hi-margin), explicit, atol=2e-6, rtol=0)
     data.train_ratings_raw[~included] = 5.
-    changed = LeaveOneOutHistory(data, inverse).predict(model, selected)
+    changed = LeaveOneOutHistory(data, inverse, quadratic=quadratic).predict(model, selected)
     torch.testing.assert_close(direct, changed, atol=2e-6, rtol=0)
 
 
@@ -83,6 +88,55 @@ def test_leave_one_out_trains_and_records_exposure_without_test_labels():
     assert 0 < result['leave_one_out_targets_seen'] <= 3*result['mean_optimizer_steps']
     assert result['history'][-1]['L_leave_one_out_reconstruction'] > 0
     assert torch.isfinite(model.predict_raw_pairs(data, data.val_users, data.val_items)).all()
+
+
+def test_quadratic_history_starts_at_identity_and_learns_from_masked_context():
+    data = tiny_data()
+    plain = instantiate(data, small('Method7'), 33).eval()
+    quadratic = instantiate(data, small('Method7', quadratic_history=True), 33).eval()
+    u, i = data.val_users, data.val_items
+    expected = plain.predict_raw_pairs(data, u, i)
+    actual = quadratic.predict_raw_pairs(data, u, i)
+    torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+    actual.square().mean().backward()
+    assert quadratic.user_encoder.curvature.weight.grad.abs().sum() > 0
+    assert quadratic.item_encoder.curvature.weight.grad.abs().sum() > 0
+
+
+@pytest.mark.parametrize('method, spectral', [('Method1', False), ('Method7', False), ('Method7', True)])
+def test_conditional_response_cross_fits_and_restores_bounded_prediction(method, spectral, tmp_path):
+    from v10.checkpoints import save, load
+    from v10.conditional_response import fit, _folds
+
+    torch.set_num_threads(1)
+    data = tiny_data()
+    data.num_users = data.num_items = 24
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small(method, conditional_response=True, spectral_response=spectral, spectral_rank=6)
+    model = instantiate(data, cfg, 33).eval()
+    pairs = torch.arange(24*24)
+    observed = data.train_users*24+data.train_items
+    pairs = pairs[~torch.isin(pairs, observed)][:180]
+    data.val_users, data.val_items = pairs//24, pairs%24
+    u, i = data.val_users, data.val_items
+    before = model.predict_raw_pairs(data, u, i).detach()
+    data.val_ratings_raw = (before+.2).clamp(1., 5.)
+    report = fit(model,data)
+    assert report['status'] == 'VALIDATION_SELECTED' and not report['test_used']
+    assert report['spectral_rank'] == (6 if spectral else None)
+    assert report['crossfit_val_RMSE'] < report['raw_val_RMSE']
+    got = model.predict_raw_pairs(data, u, i)
+    assert got.min() >= 1 and got.max() <= 5
+    folds = _folds(pairs.repeat(2))
+    assert torch.equal(folds[:180], folds[180:])
+    if method == 'Method7':
+        with torch.no_grad():
+            dist = model.distribution(data, u, i)
+            torch.testing.assert_close((dist['probabilities']*model.levels).sum(-1), got, atol=2e-5, rtol=2e-6)
+    path = tmp_path/'model.pt'
+    save(path, model, config=cfg, data=data)
+    restored, _ = load(path, data, 'cpu')
+    torch.testing.assert_close(got, restored.predict_raw_pairs(data, u, i), atol=0, rtol=0)
 
 
 def test_full_history_term_obeys_the_prediction_loss_weight():

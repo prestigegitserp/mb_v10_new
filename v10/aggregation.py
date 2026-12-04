@@ -27,13 +27,16 @@ def sparse_value_mm(owners,counterparts,values,weight,entities,chunk=32768):
     return _SparseValueMM.apply(owners,counterparts,values,weight,entities,chunk)
 
 
-def sparse_encoder_forward(self, owners, counterparts, residual, count, entities, *, return_hidden=False):
+def sparse_encoder_forward(self, owners, counterparts, residual, count, entities, *, return_hidden=False, curvature=None):
     shape=(entities,self.value.num_embeddings)
     indices=torch.stack((owners,counterparts))
     masks=torch.sparse_coo_tensor(indices,torch.ones_like(residual),shape,device=residual.device).coalesce()
     pooled=(sparse_value_mm(owners,counterparts,residual,self.value.weight,entities,
                           getattr(self,'_v8_edge_chunk',32768))
             +torch.sparse.mm(masks,self.mask.weight))
+    if curvature is not None:
+        matrix = torch.sparse_coo_tensor(indices, curvature, shape, device=residual.device).coalesce()
+        pooled = pooled + torch.sparse.mm(matrix, self.curvature.weight)
     pooled=pooled/count.clamp_min(1).pow(getattr(self,"pooling_power",.5))[:,None]
     hidden=self.network[1](self.network[0](pooled))
     if hasattr(self,"refine"):hidden=self.refine(hidden)  # v10 optional depth (identity at depth 1)

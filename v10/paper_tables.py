@@ -93,7 +93,7 @@ def variant_label(method, config_key):
     return method
 
 
-def write_benchmark_gaps(root, runs, table, protocol):
+def write_benchmark_gaps(root, runs, table, protocol, *, refit_coverage=None):
     keys = ['dataset', 'split_seed', 'model_seed']
     metrics = [col for col in ('test_RMSE', 'test_MAE') if col in runs]
     if not set(keys + ['method']) <= set(runs) or not metrics:
@@ -104,7 +104,7 @@ def write_benchmark_gaps(root, runs, table, protocol):
     hashes = [col for col in cohort_hashes if col in runs]
     method_counts = runs.groupby(['dataset', 'method']).size()
     comparisons = []
-    for baseline in ('AEMC-NE', 'AutoRec', 'BiasMF'):
+    for baseline in ('AEMC-NE', 'AutoRec', 'MF', 'BiasMF', 'MBMF-F', 'MBMF-C', 'MBMF-N'):
         ref = runs[runs.method.eq(baseline)][keys + metrics + hashes]
         if ref.empty:
             continue
@@ -138,6 +138,11 @@ def write_benchmark_gaps(root, runs, table, protocol):
         gaps['gap_to_published_RMSE'] = gaps['RMSE mean'] - gaps.published_AEMC_RMSE
         gaps['protocol'] = protocol
         gaps['reference_protocol'] = 'aemc-paper'
+        gaps['matches_reference_split_protocol'] = protocol == 'aemc-paper'
+        gaps['published_split_count'] = 20
+        gaps['phase'] = 'refit' if refit_coverage else 'primary'
+        if refit_coverage:
+            gaps['refit_coverage'] = refit_coverage
     else:
         gaps = pd.DataFrame()
     for name, frame in [('PAIRED_BASELINES.csv', pd.DataFrame(comparisons)), ('PUBLISHED_TARGET_GAPS.csv', gaps)]:
@@ -187,7 +192,7 @@ def build(root, runs, protocol="common", *, coverage=None):
         return table
     table = table.sort_values(["dataset", "RMSE mean"] if "RMSE mean" in table else ["dataset"])
     table.to_csv(root / "PAPER_TABLE.csv", index=False)
-    write_benchmark_gaps(root, runs, table, protocol)
+    write_benchmark_gaps(root, runs, table, protocol, refit_coverage=coverage)
     shown = [label for _, label in available if label not in ("train sec",)]
     for dataset, block in table.groupby("dataset"):
         best = block["RMSE mean"].min() if "RMSE mean" in block else np.nan

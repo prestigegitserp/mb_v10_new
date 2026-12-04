@@ -12,6 +12,8 @@ import time
 
 import torch
 
+from .aggregation import pair_dot
+
 
 def paper_config(config, policy="validation", patience=16, optimizer="paper", adam_lr=.003):
     cls = make_dataclass("V8PaperBaselineConfig", [
@@ -234,6 +236,8 @@ def train_autorec(pub, model, data, cfg, chunk_size=250_000):
     optimizer = (torch.optim.Rprop if cfg.optimizer == "rprop" else torch.optim.Adam)(
         model.parameters(), lr=cfg.lr)
     n = len(data.train_users)
+    if not n:
+        raise ValueError('Empty AutoRec training population')
     start = time.perf_counter()
     best, best_epoch, state, wait = math.inf, 0, None, 0
     history = []
@@ -253,20 +257,13 @@ def train_autorec(pub, model, data, cfg, chunk_size=250_000):
         model.train()
         optimizer.zero_grad(set_to_none=True)
         hidden = model.item_hidden(data)
-        slices = list(range(0, n, chunk_size))
-        sse = 0.
-        for index, begin in enumerate(slices):
-            sl = slice(begin, begin+chunk_size)
-            u, i, y = data.train_users[sl], data.train_items[sl], data.train_ratings_raw[sl]
-            pred = (hidden[i]*model.decoder.weight[u]).sum(-1)+model.decoder.bias[u]
-            squared = (pred-y).square().sum()
-            loss = squared/n
-            if index == 0:
-                loss = loss+.5*cfg.lambda_l2/n*(model.encoder.weight.square().sum()+model.decoder.weight.square().sum())
-            if not torch.isfinite(loss):
-                raise FloatingPointError("Nonfinite AutoRec training objective")
-            loss.backward(retain_graph=index < len(slices)-1)
-            sse += float(squared.detach())
+        pred = pair_dot(hidden, model.decoder.weight, data.train_items, data.train_users,
+                        min(chunk_size, 32768)) + model.decoder.bias[data.train_users]
+        mse = (pred-data.train_ratings_raw).square().mean()
+        loss = mse + .5*cfg.lambda_l2/n*(model.encoder.weight.square().sum()+model.decoder.weight.square().sum())
+        if not torch.isfinite(loss):
+            raise FloatingPointError('Nonfinite AutoRec training objective')
+        loss.backward()
         _finite_gradients(model)
         optimizer.step()
         if epoch == 1 or epoch % cfg.eval_every == 0 or epoch == cfg.max_epochs:
@@ -274,7 +271,7 @@ def train_autorec(pub, model, data, cfg, chunk_size=250_000):
             value = float(pub.evaluate_publication_model(model, data, "val", metric_cfg=metric)["RMSE"])
             if not math.isfinite(value):
                 raise FloatingPointError("Nonfinite AutoRec selection RMSE")
-            history.append(dict(epoch=epoch, loss=sse/n, val_RMSE=value))
+            history.append(dict(epoch=epoch, loss=float(mse.detach()), val_RMSE=value))
             if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
                 best, best_epoch, state, wait = value, epoch, _snapshot(model), 0
             else:

@@ -47,6 +47,7 @@ class ModelConfig:
     fused_history: bool = True
     pair_dot_chunk: int = 32768
     history_signal: str = "residual"
+    quadratic_history: bool = False
     history_gate_support_shrinkage: bool = False
     latent_dim: int = 20
     hidden_dim: int = 128
@@ -182,6 +183,9 @@ class ModelConfig:
     loo_query_cap: int = 16384
     calibrate_geometry: bool = True
     checkpoint_response_fit: bool = False
+    conditional_response: bool = False
+    spectral_response: bool = False
+    spectral_rank: int = 96
     continuous_response: bool = True
     gradient_diagnostics: bool = False
     gradient_diagnostics_every: int = 10
@@ -232,7 +236,8 @@ class ModelConfig:
                       "posterior_preconditioned", "hierarchical_reference", "hard_transport_balance", "identity_history"})
         flags.update({"readout_count_adaptive", "probability_fit", "wide_context_readout",
                       "adaptive_readout", "calibrate_geometry", "continuous_response", "gradient_diagnostics",
-                      "autorec_context", "adaptive_view_readout", "checkpoint_response_fit"})
+                      "autorec_context", "adaptive_view_readout", "checkpoint_response_fit", "quadratic_history",
+                      "conditional_response", "spectral_response"})
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
@@ -265,6 +270,10 @@ class ModelConfig:
             raise ValueError('Leave-one-out reconstruction requires Method7 with centered history and a wide decoder')
         if self.checkpoint_response_fit and not self.response_shrinkage:
             raise ValueError('Calibrated checkpoint selection requires response fitting')
+        if self.spectral_response and not self.conditional_response:
+            raise ValueError('Spectral response needs a conditional response head')
+        if not isinstance(self.spectral_rank, int) or self.spectral_rank < 1:
+            raise ValueError('Spectral response rank must be a positive integer')
         if self.moment_projection_weight <= 0:
             raise ValueError("moment_projection_weight must be strictly positive")
         if self.moment_projection_mode not in ("metric", "mean-priority"):

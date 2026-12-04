@@ -75,6 +75,43 @@ def test_aemc_refit_can_retain_only_the_linear_warm_start():
     assert fitted['warm_start_epochs'] == fitted['warm_start_optimizer_steps'] == 2
 
 
+@pytest.mark.parametrize('activation', ['relu', 'tanh'])
+def test_aemc_streamed_gradient_agrees_with_full_observed_objective(activation):
+    import copy
+    from helpers import tiny_data
+    from v10.aemc_baseline import AEMCConfig, AEMCNE, _observed_backward
+
+    data = tiny_data()
+    config = AEMCConfig(main_hidden_dim=8, element_hidden_dim=7, element_activation=activation)
+    original = AEMCNE(data, config, 'cpu')
+    streamed = copy.deepcopy(original)
+    n = len(data.train_users)
+    scale = 1.7
+    loss = (scale*(original.predict_raw_pairs(data, data.train_users, data.train_items)-data.train_ratings_raw).square().sum()
+            + original.penalty())/n
+    loss.backward()
+    _observed_backward(streamed, streamed.item_hidden(data), data.train_users, data.train_items,
+                       data.train_ratings_raw, scale, n, 19)
+    for old, new in zip(original.parameters(), streamed.parameters(), strict=True):
+        torch.testing.assert_close(old.grad, new.grad, atol=2e-6, rtol=2e-5)
+
+
+def test_scalar_relu_gradients_include_zero_slopes_and_exact_knots():
+    from v10.scalar_relu import scalar_relu
+
+    args = [torch.tensor(values, dtype=torch.float64, requires_grad=True) for values in (
+        [-2., -1., 0., 0., .25, 1., 2.], [1., -1., .4, -2., 0., 0., 0.],
+        [1., -1., -.1, 2., 1., -1., 0.], [.2, -.7, .1, .4, -.15, .9, 1.])]
+    x, a, b, w = args
+    direct = (x[:, None]*a+b).relu() @ w
+    fast = scalar_relu(x, a, b, w)
+    torch.testing.assert_close(fast, direct, atol=1e-12, rtol=0)
+    gradient = torch.arange(1, len(x)+1, dtype=x.dtype)
+    for actual, expected in zip(torch.autograd.grad(fast, args, gradient),
+                                torch.autograd.grad(direct, args, gradient), strict=True):
+        torch.testing.assert_close(actual, expected, atol=1e-12, rtol=0)
+
+
 def arguments(tmp_path, methods):
     file = tmp_path / 'settings.json'
     file.write_text(json.dumps(dict(models={f'Method{i}': dict(hidden_dim=12, probability_fit=False) for i in range(1, 8)})))

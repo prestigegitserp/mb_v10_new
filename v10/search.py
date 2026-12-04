@@ -85,7 +85,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
             source_tag = control['source_tag'].split('__')[0]
             model_trial(method, 'v100x_' + source_tag, anchor)
         for rank, (name, variant) in enumerate(audited_trials(base.data.dataset, anchor)):
-            prefix = 'experimental' if name in EXPERIMENTAL_READOUTS else 'v104'
+            exploratory_1m = base.data.dataset == 'ml-1m' and name.startswith('quadratic_')
+            prefix = 'experimental' if name in EXPERIMENTAL_READOUTS or exploratory_1m else 'v104'
             model_trial(method, f'{prefix}_{rank}_{name}', variant)
         record = (base.v8.optimized_models or {}).get(method)
         if record:
@@ -522,7 +523,14 @@ def ablations(base):
             changes[method]['no_leave_one_out'] = dict(loo_reconstruction_weight=0.)
         if base.v8.models[method].checkpoint_response_fit:
             changes[method]['raw_checkpoint_selection'] = dict(checkpoint_response_fit=False)
-        changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False)
+        if base.v8.models[method].quadratic_history:
+            changes[method]['linear_rating_history'] = dict(quadratic_history=False)
+        if base.v8.models[method].conditional_response:
+            changes[method]['no_conditional_response'] = dict(conditional_response=False, spectral_response=False)
+        if base.v8.models[method].spectral_response:
+            changes[method]['no_spectral_response'] = dict(spectral_response=False)
+        changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False,
+                                                         conditional_response=False, spectral_response=False)
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)
             changes[method]['no_geometry_calibration']=dict(calibrate_geometry=False)
@@ -591,7 +599,8 @@ def ablations(base):
         keep = CORE_ABLATIONS
         result = [(tag, cfg) for tag, cfg in result
                   if tag.split("__", 1)[1] in (*keep.get(tag.split("__", 1)[0], ()),
-                                              'equal_decoder_views', 'no_leave_one_out', 'raw_checkpoint_selection')]
+                                              'equal_decoder_views', 'no_leave_one_out', 'raw_checkpoint_selection',
+                                              'linear_rating_history', 'no_conditional_response', 'no_spectral_response')]
     return result
 
 

@@ -15,7 +15,7 @@ import torch.nn.functional as F
 
 from .config import ModelConfig
 from .aggregation import sum_outer
-from .history import make_history, HistoryEncoder, scatter_sum
+from .history import make_history, HistoryEncoder, rating_curvature, scatter_sum
 from .numerics import (unit, sphere_exp, bounded_residual, smooth_gain,
                        spectral_filter, conjugate_gradient,
                        signed_moment_projection, gaussian_bilinear_moments, residual_balance)
@@ -77,6 +77,13 @@ class BaseModel(nn.Module):
         self.register_buffer("response_scale", torch.tensor(1.))
         self.register_buffer("response_fitted", torch.tensor(False))
         self.register_buffer("geometry_scale", torch.tensor(1.))
+        if cfg.conditional_response:
+            from .conditional_response import feature_count
+            self.register_buffer('conditional_weights', torch.zeros(feature_count(cfg)))
+            self.register_buffer('conditional_fitted', torch.tensor(False))
+        if cfg.spectral_response:
+            from .spectral_response import SpectralResponse
+            self.spectral = SpectralResponse(self.nu, self.ni, cfg.spectral_rank)
         if cfg.support_readout_strength:
             self.support_readout = nn.Parameter(torch.zeros(8))
         if cfg.adaptive_view_readout and cfg.readout_mode != 'geometric':
@@ -90,7 +97,7 @@ class BaseModel(nn.Module):
     def add_encoders(self):
         options=dict(degree_gate=self.cfg.history_degree_gate,residual_skip=self.cfg.history_residual_skip,count_tau=self.cfg.count_tau,
                      activation=self.cfg.history_activation,normalization=self.cfg.history_normalization,pooling_power=self.cfg.history_pooling_power,
-                     depth=self.cfg.history_depth)
+                     depth=self.cfg.history_depth, quadratic=self.cfg.quadratic_history)
         self.user_encoder = HistoryEncoder(self.ni, self.cfg.hidden_dim, self.k, **options)
         self.item_encoder = HistoryEncoder(self.nu, self.cfg.hidden_dim, self.k, **options)
 
@@ -143,8 +150,11 @@ class BaseModel(nn.Module):
             else: gu=gi=.5
             user_signal = (1-gu)*residual + gu*raw
             item_signal = (1-gi)*residual + gi*raw
-        zu,wu = self.user_encoder(h.u, h.i, user_signal, h.user_counts, self.nu,return_hidden=True)
-        zi,wi = self.item_encoder(h.i, h.u, item_signal, h.item_counts, self.ni,return_hidden=True)
+        curvature = rating_curvature(h.y, self.mid, self.half) if self.cfg.quadratic_history else None
+        zu,wu = self.user_encoder(h.u, h.i, user_signal, h.user_counts, self.nu,
+                                  return_hidden=True, curvature=curvature)
+        zi,wi = self.item_encoder(h.i, h.u, item_signal, h.item_counts, self.ni,
+                                  return_hidden=True, curvature=curvature)
         if self.cfg.wide_context_readout:
             h.wide_user_code,h.wide_item_code=wu,wi
         return zu, zi
@@ -158,12 +168,19 @@ class BaseModel(nn.Module):
             return h, state
         return self._eval_cache
 
-    def predict_raw_pairs(self, data, u, i):
-        h, state = self.eval_state()
-        raw = self.predict(h, state, u, i)[0]
+    def response_values(self, h, state, u, i):
+        raw, details = self.predict(h, state, u, i)
         if self.cfg.response_shrinkage and bool(self.response_fitted):
             from .response import baseline, transform
-            return transform(raw, baseline(self, h, u, i), self.response_scale, self.lo, self.hi)
+            raw = transform(raw, baseline(self, h, u, i), self.response_scale, self.lo, self.hi)
+        return raw, details
+
+    def predict_raw_pairs(self, data, u, i):
+        h, state = self.eval_state()
+        raw, details = self.response_values(h, state, u, i)
+        if self.cfg.conditional_response and bool(self.conditional_fitted):
+            from .conditional_response import apply
+            raw = apply(self, h, raw, details, u, i)
         return raw
 
     def finish_readout(self, h, state, u, i, prediction, extra):
@@ -1178,7 +1195,7 @@ class Method7(BaseModel):
         if self.cfg.readout_mode != "geometric":state.update(zu=zu,zi=zi)
         return state
 
-    def member_predictions(self, h, state, u, i, *, diagnostics=False):
+    def response_values(self, h, state, u, i):
         means=torch.stack([member.predict(h, s, u, i)
                            for member, s in zip(self.members, state["members"])])
         means, details = context_mean(self,h,state,u,i,means)
@@ -1189,6 +1206,13 @@ class Method7(BaseModel):
             means = base + self.response_scale * (means-base)
         epsilon=self.cfg.mean_interior_epsilon*(self.hi-self.lo)
         means=means.clamp(self.lo+epsilon,self.hi-epsilon)
+        return means, details
+
+    def member_predictions(self, h, state, u, i, *, diagnostics=False):
+        means, details = self.response_values(h, state, u, i)
+        if self.cfg.conditional_response and bool(self.conditional_fitted):
+            from .conditional_response import apply
+            means = apply(self, h, means, details, u, i)
         return (means, details) if diagnostics else means
 
     def predict_raw_pairs(self, data, u, i):

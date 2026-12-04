@@ -70,6 +70,8 @@ def _run_study(pub, cfg, device=None):
                         cp = cand_dir / f'{cfg.data.dataset}__{method}__split{split_seed}__seed{model_seed}__K{k}__{init_mode}.pt'
                         pub.save_model_checkpoint_v8(cp, model, config=mcfg, data=data, train_info=info, extra={'dataset': cfg.data.dataset, 'init_mode': init_mode, 'method': method, 'backend': backend})
                         row = {'dataset': cfg.data.dataset, 'method': method, 'backend': backend, 'split_seed': int(split_seed), 'model_seed': int(model_seed), 'K': pub.np.nan if method in ('AutoRec', 'AEMC-NE') else int(k), 'init_mode': init_mode, 'train_wall_sec': train_wall, 'parameter_count': pub.core.parameter_count(model), 'checkpoint_path': str(cp), 'config_key': pub._candidate_config_key_v8(method, mcfg, init_mode), 'best_epoch': info.get('best_epoch', info.get('final_epoch', pub.np.nan)), 'timestamp_status': getattr(data, 'train_timestamp_status', 'unknown'), **mm.metrics(), **{f'train_{a}': b for a, b in train_met.items()}, **{f'val_{a}': b for a, b in val_met.items()}, **{f'valdiag_{a}': b for a, b in diag_val.items()}}
+                        response = info.get('v8_response', {}).get('conditional', {})
+                        row['val_selection_RMSE'] = response.get('crossfit_val_RMSE', val_met['RMSE'])
                         if cfg.save_predictions and val_pred is not None:
                             vpp = pub._prediction_archive_path_v8(out, cfg.data.dataset, method, int(split_seed), int(model_seed), pub.np.nan if method in ('AutoRec', 'AEMC-NE') else int(k), init_mode, 'val')
                             pub.save_prediction_archive_v8(vpp, data, val_pred, 'val')
