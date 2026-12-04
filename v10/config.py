@@ -26,6 +26,7 @@ def implementation_signature():
     dependencies = [root / "configs/historical_incumbents.json", root / "vendor_method10/method10.py",
                     root / "configs/validated_candidates.json", root / "configs/frozen_legacy_controls.json",
                     root / "configs/v100x_validation_controls.json"]
+    dependencies.extend(sorted((Path(__file__).parent / 'core9').glob('*.py')))
     for path in dependencies:
         digest.update(str(path.relative_to(root)).encode())
         digest.update(path.read_bytes().replace(b"\r\n", b"\n"))
@@ -38,6 +39,7 @@ class ModelConfig:
     lineage: str = "v8"
     response_shrinkage: bool = True
     encoder_decay_horizon_epochs: int = 80
+    encoder_decay_reference_epochs: int = 0
     prediction_loss_units: str = "mse"
     # alpha in L = alpha*L_pred + beta*L_aux (+ fixed priors). beta is
     # mechanism_auxiliary_weight. 1.0 reproduces V8 exactly.
@@ -175,7 +177,11 @@ class ModelConfig:
     adaptive_readout: bool = True
     readout_gate_prior: float = 0.001
     support_readout_strength: float = 0.0
+    adaptive_view_readout: bool = False
+    loo_reconstruction_weight: float = 0.0
+    loo_query_cap: int = 16384
     calibrate_geometry: bool = True
+    checkpoint_response_fit: bool = False
     continuous_response: bool = True
     gradient_diagnostics: bool = False
     gradient_diagnostics_every: int = 10
@@ -213,6 +219,9 @@ class ModelConfig:
             raise ValueError("response_shrinkage must be boolean")
         if isinstance(self.encoder_decay_horizon_epochs, bool) or not isinstance(self.encoder_decay_horizon_epochs, int) or self.encoder_decay_horizon_epochs < 1:
             raise ValueError("Positive encoder decay horizon required")
+        reference_epochs = self.encoder_decay_reference_epochs
+        if isinstance(reference_epochs, bool) or not isinstance(reference_epochs, int) or reference_epochs < 0:
+            raise ValueError('Encoder decay reference epochs must be a nonnegative integer')
         flags = {"information_filter", "gradient_surgery", "router_enabled", "router_counts_only",
                  "steering_enabled", "radius_enabled", "posterior_cross_covariance",
                  "conditional_reference", "balance_transport", "decoder_coupling", "graph_uncertainty",
@@ -223,7 +232,7 @@ class ModelConfig:
                       "posterior_preconditioned", "hierarchical_reference", "hard_transport_balance", "identity_history"})
         flags.update({"readout_count_adaptive", "probability_fit", "wide_context_readout",
                       "adaptive_readout", "calibrate_geometry", "continuous_response", "gradient_diagnostics",
-                      "autorec_context"})
+                      "autorec_context", "adaptive_view_readout", "checkpoint_response_fit"})
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
@@ -247,6 +256,15 @@ class ModelConfig:
             raise ValueError("Invalid solver tolerance or mean loss weight")
         if not 0 <= self.support_readout_strength <= 1:
             raise ValueError("support_readout_strength must be in [0,1]")
+        if isinstance(self.loo_query_cap, bool) or not isinstance(self.loo_query_cap, int) or self.loo_query_cap < 1:
+            raise ValueError('loo_query_cap must be a positive integer')
+        if not 0 <= self.loo_reconstruction_weight < 1 or self.loo_reconstruction_weight + self.full_history_weight >= 1:
+            raise ValueError('The reconstruction weights must leave a positive masked-query weight')
+        if self.loo_reconstruction_weight and (self.method != 'Method7' or not self.wide_context_readout
+                                               or self.readout_mode == 'geometric' or self.history_signal != 'centered'):
+            raise ValueError('Leave-one-out reconstruction requires Method7 with centered history and a wide decoder')
+        if self.checkpoint_response_fit and not self.response_shrinkage:
+            raise ValueError('Calibrated checkpoint selection requires response fitting')
         if self.moment_projection_weight <= 0:
             raise ValueError("moment_projection_weight must be strictly positive")
         if self.moment_projection_mode not in ("metric", "mean-priority"):

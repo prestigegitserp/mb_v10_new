@@ -14,6 +14,7 @@ from torch import nn
 import torch.nn.functional as F
 
 from .config import ModelConfig
+from .aggregation import sum_outer
 from .history import make_history, HistoryEncoder, scatter_sum
 from .numerics import (unit, sphere_exp, bounded_residual, smooth_gain,
                        spectral_filter, conjugate_gradient,
@@ -43,8 +44,11 @@ class BiasBlock(nn.Module):
         nn.init.zeros_(self.item.weight)
 
     def forward(self, u, i, un, vn):
-        a = un[u]/(un[u]+self.tau)
-        b = vn[i]/(vn[i]+self.tau)
+        return self.with_counts(u, i, un[u], vn[i])
+
+    def with_counts(self, u, i, user_count, item_count):
+        a = user_count/(user_count+self.tau)
+        b = item_count/(item_count+self.tau)
         logit = self.center+a*self.user(u).squeeze(-1)+b*self.item(i).squeeze(-1)
         return self.lo+(self.hi-self.lo)*torch.sigmoid(logit)
 
@@ -75,6 +79,8 @@ class BaseModel(nn.Module):
         self.register_buffer("geometry_scale", torch.tensor(1.))
         if cfg.support_readout_strength:
             self.support_readout = nn.Parameter(torch.zeros(8))
+        if cfg.adaptive_view_readout and cfg.readout_mode != 'geometric':
+            self.view_readout = nn.Parameter(torch.zeros(7))
         mean = float(data.train_ratings_raw.mean())
         self.bias = BiasBlock(self.nu, self.ni, self.lo, self.hi, mean, cfg.count_tau) if own_bias else None
         if cfg.loss_weighting == "uncertainty":
@@ -211,6 +217,10 @@ class BaseModel(nn.Module):
             correction_prior = self.cfg.readout_gate_prior * self.support_readout.square().mean()
             penalty = penalty + correction_prior
             recorded['L_prior_support_readout'] = correction_prior
+        if hasattr(self, 'view_readout'):
+            view_prior = self.cfg.readout_gate_prior * self.view_readout.square().mean()
+            penalty = penalty + view_prior
+            recorded['L_prior_view_readout'] = view_prior
         values=torch.stack(list(recorded.values())).detach().cpu().tolist()
         self._last_prior_terms=dict(zip(recorded,values))
         return penalty
@@ -284,6 +294,8 @@ class Method1(BaseModel):
 
     def prepare(self, h):
         zu, zi = self.encode(h)
+        if self.cfg.readout_mode == 'decoder' and not self.cfg.mechanism_auxiliary_weight:
+            return dict(zu=zu, zi=zi)
         ru = math.sqrt(self.half)*(F.softplus(self.user_radius(zu)).squeeze(-1)+1e-4)
         ri = math.sqrt(self.half)*(F.softplus(self.item_radius(zi)).squeeze(-1)+1e-4)
         if not self.cfg.radius_enabled:
@@ -296,6 +308,8 @@ class Method1(BaseModel):
         return dict(zu=zu, zi=zi, ru=ru, ri=ri, qu=qu, qi=qi)
 
     def predict(self, h, s, u, i):
+        if self.cfg.readout_mode == 'decoder':
+            return context_mean(self, h, s, u, i, None)
         cosine = (s["qu"][u]*s["qi"][i]).sum(-1)
         gain = smooth_gain(s["ru"][u], s["ri"][i], self.half, self.gain_offset)
         return self.finish_readout(h,s,u,i,bounded_residual(self.base(h, u, i), cosine, gain, self.lo, self.hi), {"gain": gain})
@@ -696,15 +710,6 @@ class Method4(RadiusBase):
                 aux=aux+self.cfg.auxiliary_weight*((parts["positive_moment"]-F.relu(y-base)).square().mean()+(parts["negative_moment"]-F.relu(base-y)).square().mean())/self.width**2
         n=max(1,self._data.train_users.numel())
         return aux+.5*self.cfg.radius_precision*(s["du"].square().sum()+s["di"].square().sum())/n
-
-
-def sum_outer(rows, owners, entities, chunk=4096):
-    k = rows.shape[-1]
-    out = rows.new_zeros(entities, k, k)
-    for start in range(0, len(rows), chunk):
-        values = rows[start:start+chunk]
-        out.index_add_(0, owners[start:start+chunk], values[:, :, None]*values[:, None, :])
-    return out
 
 
 class DualDecoderBase(BaseModel):
@@ -1173,10 +1178,10 @@ class Method7(BaseModel):
         if self.cfg.readout_mode != "geometric":state.update(zu=zu,zi=zi)
         return state
 
-    def member_predictions(self, h, state, u, i):
+    def member_predictions(self, h, state, u, i, *, diagnostics=False):
         means=torch.stack([member.predict(h, s, u, i)
                            for member, s in zip(self.members, state["members"])])
-        means,_=context_mean(self,h,state,u,i,means)
+        means, details = context_mean(self,h,state,u,i,means)
         if bool(self.response_fitted):
             from .response import baseline
             base = baseline(self,h,u,i)
@@ -1184,7 +1189,7 @@ class Method7(BaseModel):
             means = base + self.response_scale * (means-base)
         epsilon=self.cfg.mean_interior_epsilon*(self.hi-self.lo)
         means=means.clamp(self.lo+epsilon,self.hi-epsilon)
-        return means
+        return (means, details) if diagnostics else means
 
     def predict_raw_pairs(self, data, u, i):
         # Member means already include the frozen convex response transform;
@@ -1193,8 +1198,8 @@ class Method7(BaseModel):
         return self.predict(h,state,u,i)[0]
 
     def predict(self, h, s, u, i):
-        means = self.member_predictions(h, s, u, i)
-        return means.mean(0), {"member_mean_disagreement": means.var(0, unbiased=False)}
+        means, details = self.member_predictions(h, s, u, i, diagnostics=True)
+        return means.mean(0), {"member_mean_disagreement": means.var(0, unbiased=False), **details}
 
     def loss_for_targets(self, h, s, u, i, y):
         means = self.member_predictions(h, s, u, i)

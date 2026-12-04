@@ -8,6 +8,12 @@ from pathlib import Path
 from .config import ModelConfig
 
 
+EXPERIMENTAL_READOUTS = frozenset({
+    'adaptive_decoder_views', 'centered_masked_control', 'leave_one_out',
+    'leave_one_out_adaptive_views',
+})
+
+
 def archived_controls(dataset):
     path = Path(__file__).resolve().parents[1] / 'configs' / 'v100x_validation_controls.json'
     record = json.loads(path.read_text(encoding='utf8')).get(dataset, {})
@@ -29,14 +35,22 @@ def audited_trials(dataset, anchor):
     method = anchor.method
     support = ('support_readout', dict(support_readout_strength=.20))
     decoder = ('decoder_control', dict(readout_mode='decoder'))
+    view_gate = ('adaptive_decoder_views', dict(adaptive_view_readout=True))
+    centered = dict(history_signal='centered', full_history_weight=0.,
+                    mask_fraction=.08, mask_fraction_jitter=.03)
+    loo = dict(**centered, loo_reconstruction_weight=.50,
+               loo_query_cap=16384 if dataset == 'ml-1m' else 8192)
     if dataset == 'ml-1m':
         # M6's two factors are crossed at the same width, signal and readout.
         loss_m1 = dict(prediction_weight=.05, mechanism_auxiliary_weight=.95)
         loss_m6 = dict(prediction_weight=.25, mechanism_auxiliary_weight=.75)
         trials = {
-            'Method1': [('fixed_radii', dict(radius_enabled=False)),
-                        ('balanced_loss', loss_m1), decoder,
-                        ('fixed_radii_balanced_loss', dict(radius_enabled=False, **loss_m1)), support],
+            'Method1': [('fixed_radii', dict(radius_enabled=False)), decoder,
+                        ('damped_geometry', dict(readout_weight=.15, checkpoint_response_fit=True)),
+                        ('balanced_loss', loss_m1),
+                        ('fixed_radii_balanced_loss', dict(radius_enabled=False, **loss_m1)),
+                        ('decoder_adaptive_views', dict(readout_mode='decoder', adaptive_view_readout=True)),
+                        support],
             'Method2': [('fixed_gate', dict(router_enabled=False)),
                         ('count_only_gate', dict(router_counts_only=True)),
                         ('fixed_gate_support_readout', dict(router_enabled=False, support_readout_strength=.20)),
@@ -61,9 +75,11 @@ def audited_trials(dataset, anchor):
                         ('no_transport_balanced_loss', dict(transport_enabled=False, **loss_m6)),
                         ('no_transport_support', dict(transport_enabled=False, support_readout_strength=.20)),
                         decoder],
-            'Method7': [support, decoder, ('gated_history', dict(history_signal='gated')),
-                        ('individual_mean_loss', dict(ensemble_mean_weight=0.)),
-                        ('compact_dropout', dict(feature_dropout=.4, collaborative_l2=200.))],
+            'Method7': [support, decoder, ('individual_mean_loss', dict(ensemble_mean_weight=0.)),
+                        ('gated_history', dict(history_signal='gated')),
+                        ('compact_dropout', dict(feature_dropout=.15)),
+                        view_gate, ('centered_masked_control', centered), ('leave_one_out', loo),
+                        ('leave_one_out_adaptive_views', dict(**loo, adaptive_view_readout=True))],
         }
     elif dataset == 'ml-100k':
         trials = {
@@ -83,9 +99,13 @@ def audited_trials(dataset, anchor):
                         ('transport_weight_high', dict(transport_moment_weight=.1)), support,
                         ('prediction_emphasis', dict(prediction_weight=.75, mechanism_auxiliary_weight=.25)),
                         ('no_transport', dict(transport_enabled=False))],
-            'Method7': [support, ('individual_mean_loss', dict(ensemble_mean_weight=0.)), decoder,
-                        ('two_layer_history', dict(history_depth=2))],
+            'Method7': [support, view_gate, ('centered_masked_control', centered),
+                        ('leave_one_out', loo), ('leave_one_out_adaptive_views', dict(**loo, adaptive_view_readout=True)),
+                        decoder],
         }
     else:
-        return [('support_readout', replace(anchor, **support[1]))]
-    return [(name, replace(anchor, **changes)) for name, changes in trials[method]]
+        trials = {method: [support]}
+    variants = [(name, replace(anchor, **changes)) for name, changes in trials[method]]
+    if anchor.lineage == 'v8' and anchor.response_shrinkage:
+        variants.append(('calibrated_checkpoint', replace(anchor, checkpoint_response_fit=True)))
+    return variants

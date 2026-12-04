@@ -44,9 +44,12 @@ def _baselines(base):
 
 MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "eval_every", "val_patience",
                 "batch_size", "lr", "direction_lr", "bias_lr", "grad_clip", "mask_fraction",
+                "mask_fraction_jitter", "encoder_decay_horizon_epochs", "encoder_decay_reference_epochs",
                 "prediction_weight", "mechanism_auxiliary_weight", "reconstruction_weight",
                 "auxiliary_weight", "consistency_weight", "ensemble_mean_weight", "collaborative_l2",
-                "full_history_weight", "readout_mode", "support_readout_strength", "history_signal", "probability_fit")
+                "full_history_weight", "loo_reconstruction_weight", "loo_query_cap", "readout_mode",
+                "adaptive_view_readout", "support_readout_strength", "checkpoint_response_fit",
+                "history_signal", "probability_fit")
 
 
 def collect(base, args):

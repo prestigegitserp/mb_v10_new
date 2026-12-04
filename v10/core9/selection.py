@@ -16,7 +16,7 @@ def select_validation_winners(table:pd.DataFrame,expected_splits:int,expected_se
     if any(str(c).startswith('test_') for c in table.columns):
         raise ValueError('TEST LEAKAGE: test columns forbidden in hyperparameter selection')
     if not metric.startswith('val_'):raise ValueError('Selection criterion must be VALIDATION only')
-    cols=[*REPLICATE_KEY,metric,'model_seed']
+    cols=[*REPLICATE_KEY,metric,'model_seed','K','init_mode']
     missing=set(cols)-set(table.columns)
     if missing:raise ValueError(f'Missing validation columns: {missing}')
     if table[metric].isna().any() or not table[metric].map(math.isfinite).all():
@@ -25,14 +25,14 @@ def select_validation_winners(table:pd.DataFrame,expected_splits:int,expected_se
         raise ValueError('Duplicated candidate replicate rows; refusing ambiguous selection')
     base_key=['dataset','method','scan_job','config_key']
     covered=table.groupby(base_key,dropna=False)['split_seed'].nunique()
-    if not (covered==expected_splits).all():
+    if table.split_seed.nunique()!=expected_splits or not (covered==expected_splits).all():
         raise ValueError('Unequal outer-split coverage across candidate configs')
     covered_seeds=table.groupby(list(REPLICATE_KEY),dropna=False)['model_seed'].nunique()
-    if not (covered_seeds==expected_seeds).all():
+    if table.model_seed.nunique()!=expected_seeds or not (covered_seeds==expected_seeds).all():
         raise ValueError('Unequal model-seed coverage across candidate configs')
     g=table.groupby(list(REPLICATE_KEY),dropna=False).agg(
       val_mean=(metric,'mean'),val_std=(metric,'std'),
-      n=('val_RMSE','size'),K=('K','first'),init_mode=('init_mode','first')).reset_index()
+      n=(metric,'size'),K=('K','first'),init_mode=('init_mode','first')).reset_index()
     if not (g.n==expected_seeds).all():raise ValueError('Incomplete candidate replicate set')
     g['sort_k']=pd.to_numeric(g.K,errors='coerce').fillna(0)
     g['val_std']=g.val_std.fillna(0)

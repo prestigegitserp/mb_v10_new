@@ -43,9 +43,12 @@ class AEMCConfig:
             raise ValueError("Invalid AEMC warm-start budget")
         if self.warm_start_epochs and self.initialization != "identity-transfer":
             raise ValueError("Warm-start control requires identity-transfer initialization")
-        for name in ("main_hidden_dim","element_hidden_dim","max_epochs","eval_every","val_patience"):
+        for name in ("main_hidden_dim","element_hidden_dim","eval_every","val_patience"):
             value=getattr(self,name)
             if isinstance(value,bool) or not isinstance(value,int) or value<1:raise ValueError("Invalid AEMC "+name)
+        if (isinstance(self.max_epochs, bool) or not isinstance(self.max_epochs, int)
+                or self.max_epochs < 0 or self.max_epochs == 0 and not self.warm_start_epochs):
+            raise ValueError('AEMC needs Adam epochs or a positive warm-start budget')
         if isinstance(self.item_batch_size,bool) or not isinstance(self.item_batch_size,int) or self.item_batch_size<0:raise ValueError("Invalid item batch size")
         for name in ("lambda_main","lambda_element","lr"):
             value=getattr(self,name)
@@ -128,6 +131,7 @@ def train_aemcne(pub,model,data,cfg,chunk_size=8192):
     if chunk_size<1:raise ValueError("Positive AEMC chunk size required")
     n=len(data.train_users)
     if not n:raise ValueError("Empty AEMC training population")
+    fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
     from .recovery import EpochRecovery
     recovery=EpochRecovery(model,phase="baseline",config=cfg)
     main_parameters=list(model.encoder.parameters())+list(model.decoder.parameters())
@@ -178,7 +182,7 @@ def train_aemcne(pub,model,data,cfg,chunk_size=8192):
         targets_seen=recovered["targets_seen"]
         history=recovered["history"]
         warm_info=recovered["warm_info"]
-    start_epoch=epoch+1 if wait<cfg.val_patience else cfg.max_epochs+1
+    start_epoch=epoch+1 if fixed_epochs or wait<cfg.val_patience else cfg.max_epochs+1
     for epoch in range(start_epoch,cfg.max_epochs+1):
         model.train();sse_epoch=0.
         batches = (None,)
@@ -217,11 +221,12 @@ def train_aemcne(pub,model,data,cfg,chunk_size=8192):
             model.eval();value=float(pub.evaluate_publication_model(model,data,"val",metric_cfg=metric)["RMSE"])
             if not math.isfinite(value):raise FloatingPointError("Nonfinite AEMC validation")
             history.append(dict(epoch=epoch,loss=sse_epoch/n,val_RMSE=value,optimizer_steps=steps,targets_seen=targets_seen))
-            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
+            if value < best-1e-8 or (fixed_epochs and epoch == cfg.max_epochs):
                 best,best_epoch,best_state,wait=value,epoch,_snapshot(model),0
             else:wait+=1
-        recovery.save(model,opt,generator,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,steps=steps,targets_seen=targets_seen,history=history,warm_info=warm_info),force=(wait>=cfg.val_patience or epoch==cfg.max_epochs))
-        if wait>=cfg.val_patience:break
+        early_stop = not fixed_epochs and wait >= cfg.val_patience
+        recovery.save(model,opt,generator,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,steps=steps,targets_seen=targets_seen,history=history,warm_info=warm_info),force=(early_stop or epoch==cfg.max_epochs))
+        if early_stop:break
     if best_state is None:raise RuntimeError("No finite AEMC checkpoint")
     model.load_state_dict(best_state);model.eval()
     warm_steps=warm_info["last_epoch"] if warm_info else 0

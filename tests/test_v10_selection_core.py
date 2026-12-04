@@ -28,6 +28,29 @@ def test_selection_refuses_missing_seed():
     with pytest.raises(ValueError,match='replicate|coverage|Incomplete'):
         select_validation_winners(rows().iloc[:-1],2,2)
 
+
+def test_selection_refuses_different_seeds_with_equal_replicate_counts():
+    frame = rows()
+    frame.loc[(frame.scan_job == 'default') & (frame.model_seed == 22), 'model_seed'] = 35
+    with pytest.raises(ValueError, match='model-seed coverage'):
+        select_validation_winners(frame, 2, 2)
+
+
+def test_audit_recomputes_best_candidate_not_just_recorded_score(tmp_path, monkeypatch):
+    from v10 import audit
+
+    folder = tmp_path / 'search'
+    folder.mkdir()
+    frame = rows()
+    _, ranking = select_validation_winners(frame, 2, 2)
+    frame.to_csv(folder / 'hyperparameter_validation_all.csv', index=False)
+    ranking[ranking.scan_job == 'default'].to_csv(folder / 'validation_winners.csv', index=False)
+    monkeypatch.setattr(audit, 'build_checklist', lambda root: dict(
+        errors=[], complete_primary=True, missing_final_job_score_archives=0, refit={'status': 'complete'}))
+    result = audit.audit_selection(tmp_path)
+    assert result['status'] == 'FAIL'
+    assert any('best VALIDATION candidate' in error for error in result['errors'])
+
 def test_selection_refuses_nonfinite():
     r=rows();r.loc[0,'val_RMSE']=float('nan')
     with pytest.raises(ValueError,match='Non-finite'):select_validation_winners(r,2,2)

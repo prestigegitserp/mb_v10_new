@@ -29,7 +29,7 @@ def build_jobs(pub, base, ks, mode="hybrid"):
     """Curated development or comprehensive search, never historical test selection."""
     if base.v8.search_profile == 'paper-replay':
         return paper_replay_jobs(base)
-    from .candidates import archived_controls, archived_model, audited_trials
+    from .candidates import EXPERIMENTAL_READOUTS, archived_controls, archived_model, audited_trials
     from .config import ModelConfig
     from .lineage import historical_records
     from v10.core9.selection import fingerprint_config
@@ -85,7 +85,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
             source_tag = control['source_tag'].split('__')[0]
             model_trial(method, 'v100x_' + source_tag, anchor)
         for rank, (name, variant) in enumerate(audited_trials(base.data.dataset, anchor)):
-            model_trial(method, f'v104_{rank}_{name}', variant)
+            prefix = 'experimental' if name in EXPERIMENTAL_READOUTS else 'v104'
+            model_trial(method, f'{prefix}_{rank}_{name}', variant)
         record = (base.v8.optimized_models or {}).get(method)
         if record:
             # Configuration found by the `optimize` stage on a screening split.
@@ -284,6 +285,7 @@ def build_jobs(pub, base, ks, mode="hybrid"):
                 else 5 if tag.startswith('loss_joint_0__') else 6 if tag.startswith('fixed_readout_control__')
                 else 7 if tag.startswith('historical_') else 8 if tag.startswith('gated_context')
                 else 8.5 if tag.startswith('support_gated_context')
+                else 9.5 if tag.startswith('experimental_')
                 else 9 if tag.startswith('loss_joint_') else 10 if tag.startswith(mechanism_prefixes) else 11)
     for tag,cfg in sorted(jobs.items(),key=order):
         applicable=tuple(m for m in cfg.methods if not limit or counts[m]<limit)
@@ -514,7 +516,13 @@ def ablations(base):
         changes[method].update(additions[method])
         if base.v8.models[method].support_readout_strength:
             changes[method]['no_support_readout'] = dict(support_readout_strength=0.)
-        changes[method]["no_response_correction"] = dict(response_shrinkage=False)
+        if base.v8.models[method].adaptive_view_readout:
+            changes[method]['equal_decoder_views'] = dict(adaptive_view_readout=False)
+        if base.v8.models[method].loo_reconstruction_weight:
+            changes[method]['no_leave_one_out'] = dict(loo_reconstruction_weight=0.)
+        if base.v8.models[method].checkpoint_response_fit:
+            changes[method]['raw_checkpoint_selection'] = dict(checkpoint_response_fit=False)
+        changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False)
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)
             changes[method]['no_geometry_calibration']=dict(calibrate_geometry=False)
@@ -555,6 +563,8 @@ def ablations(base):
             # disclose the resulting config in the ablation provenance table.
             if (method=="Method7" and not cfg.v8.models[method].identity_history) or (method=="Method3" and not cfg.v8.models[method].context_radius):
                 cfg.v8.models[method].readout_mode="geometric"
+            if cfg.v8.models[method].readout_mode == 'geometric' or not cfg.v8.models[method].wide_context_readout:
+                cfg.v8.models[method].loo_reconstruction_weight = 0.
             if tag!='full' and vars(cfg.v8.models[method])==vars(base.v8.models[method]):continue
             result.append((method+"__"+tag, cfg))
         current=base.v8.models[method]
@@ -564,6 +574,8 @@ def ablations(base):
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
             cfg=copy.deepcopy(base);cfg.methods=(method,)
             for key,value in overrides.items():setattr(cfg.v8.models[method],key,value)
+            if cfg.v8.models[method].readout_mode == 'geometric':
+                cfg.v8.models[method].loo_reconstruction_weight = 0.
             if vars(cfg.v8.models[method])!=vars(current):result.append((method+"__"+tag,cfg))
         if method=='Method4' and (current.moment_refinement_link!='tanh' or current.moment_refinement_scale!=.25):
             for tag,penalty in (('legacy_moment_readout',current.collaborative_l2),('legacy_readout_no_l2',0.)):
@@ -578,7 +590,8 @@ def ablations(base):
     if getattr(base.v8, "ablation_set", "core") == "core":
         keep = CORE_ABLATIONS
         result = [(tag, cfg) for tag, cfg in result
-                  if tag.split("__", 1)[1] in keep.get(tag.split("__", 1)[0], ())]
+                  if tag.split("__", 1)[1] in (*keep.get(tag.split("__", 1)[0], ()),
+                                              'equal_decoder_views', 'no_leave_one_out', 'raw_checkpoint_selection')]
     return result
 
 

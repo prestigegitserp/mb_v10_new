@@ -100,7 +100,9 @@ def write_benchmark_gaps(root, runs, table, protocol):
         return
     if runs.duplicated(keys + ['method']).any():
         raise ValueError('Expected one locked result per method, split and model seed')
-    hashes = [col for col in ('test_pair_sha256', 'test_labels_sha256') if col in runs]
+    cohort_hashes = ('test_pair_sha256', 'test_labels_sha256')
+    hashes = [col for col in cohort_hashes if col in runs]
+    method_counts = runs.groupby(['dataset', 'method']).size()
     comparisons = []
     for baseline in ('AEMC-NE', 'AutoRec', 'BiasMF'):
         ref = runs[runs.method.eq(baseline)][keys + metrics + hashes]
@@ -117,10 +119,13 @@ def write_benchmark_gaps(root, runs, table, protocol):
         delta_cols = ['delta_' + col for col in metrics]
         for (dataset, method), group in paired.groupby(['dataset', 'method']):
             outer = group.groupby('split_seed')[delta_cols].mean()
+            verified = {col for col in hashes if group[col].notna().all()
+                        and group[col + '_baseline'].notna().all()}
             row = dict(dataset=dataset, method=method, baseline=baseline, protocol=protocol,
                        paired_runs=len(group), paired_splits=len(outer),
-                       paired_test_hashes_verified=bool(hashes and group[hashes].notna().all().all()
-                                                        and group[[col + '_baseline' for col in hashes]].notna().all().all()))
+                       method_runs=int(method_counts.loc[dataset, method]),
+                       baseline_runs=int(method_counts.loc[dataset, baseline]),
+                       paired_test_hashes_verified=set(cohort_hashes) <= verified)
             for col in delta_cols:
                 row.update({col + '_mean': outer[col].mean(), col + '_sd': outer[col].std(),
                             col + '_wins': int(outer[col].lt(0).sum())})

@@ -169,6 +169,7 @@ def scan_dataset(pub,core,base,dsroot,args):
         config.save_selected_checkpoints=False
     summary=[];all_tables=[]
     declaration={'mode':args.scan_mode,'jobs':[{ 'tag':tag,'methods':list(cfg.methods),'candidates':candidate_count(cfg)} for tag,cfg in plan.items()],
+        'split_seeds':list(base.core_config.split_seeds), 'model_seeds':list(base.core_config.model_seeds),
         'base_configuration_fingerprint':fingerprint_config(base),
         'search_jobs_per_method_limit':base.v8.search_jobs_per_method,'grid_truncated':bool(base.v8.search_jobs_per_method),
         'excluded_from_search':['train_fraction','synthetic_density','dataset-sensitive tests'],
@@ -197,6 +198,9 @@ def scan_dataset(pub,core,base,dsroot,args):
     if not all_tables:raise RuntimeError('No validation candidates')
     table=pd.concat(all_tables,ignore_index=True,sort=False)
     if any(str(c).startswith('test_') for c in table.columns):raise AssertionError('Test leak')
+    if (set(table.split_seed) != set(declaration['split_seeds']) or
+            set(table.model_seed) != set(declaration['model_seeds'])):
+        raise ValueError('Validation results do not use the declared split and model seeds')
     table.to_csv(target/'hyperparameter_validation_all.csv',index=False)
     winners,ranked=select_validation_winners(table,len(base.core_config.split_seeds),len(base.core_config.model_seeds))
     winners.to_csv(target/'validation_winners.csv',index=False)

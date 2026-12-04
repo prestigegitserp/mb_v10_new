@@ -74,4 +74,39 @@ def pair_dot(left,right,users,items,chunk=32768):
     if chunk<1:raise ValueError("Positive computational chunk required")
     if len(users)<=chunk:
         return (left[users]*right[items]).sum(-1)
+    # A full-history reconstruction can query much of a compact matrix. On
+    # CPU one bounded GEMM can then avoid repeated gathers of wide edge rows.
+    cells = left.shape[0] * right.shape[0]
+    if (left.device.type == 'cpu' and left.shape[1] >= 64 and len(users)*32 >= cells
+            and cells*left.element_size() <= 96*1024**2):
+        return (left @ right.T)[users, items]
     return _PairDot.apply(left,right,users,items,chunk)
+
+
+class _SumOuter(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, rows, owners, entities, chunk):
+        ctx.save_for_backward(rows, owners)
+        ctx.chunk = chunk
+        width = rows.shape[-1]
+        out = rows.new_zeros((entities, width, width))
+        for start in range(0, len(rows), chunk):
+            sl = slice(start, start+chunk)
+            values = rows[sl]
+            out.index_add_(0, owners[sl], values[:, :, None]*values[:, None, :])
+        return out
+
+    @staticmethod
+    def backward(ctx, gradient):
+        rows, owners = ctx.saved_tensors
+        symmetric = gradient + gradient.transpose(-1, -2)
+        result = torch.empty_like(rows)
+        for start in range(0, len(rows), ctx.chunk):
+            sl = slice(start, start+ctx.chunk)
+            result[sl] = (symmetric[owners[sl]] @ rows[sl, :, None]).squeeze(-1)
+        return result, None, None, None
+
+
+def sum_outer(rows, owners, entities, chunk=4096):
+    """Accumulate owner Gram matrices with a bounded edge workspace in backward."""
+    return _SumOuter.apply(rows, owners, entities, chunk)

@@ -40,6 +40,41 @@ def test_refit_moves_validation_into_train_and_never_touches_test():
     assert (out.split == 'train').sum() == (df.split == 'train').sum() + (df.split == 'val').sum() - (out.split == 'val').sum()
 
 
+def test_refit_keeps_per_update_encoder_decay_from_the_primary_budget():
+    from types import SimpleNamespace
+    from helpers import small, tiny_data
+    from v10.models import instantiate
+    from v10.refit import fix_epochs
+    from v10.training import optimizer_groups
+
+    cfg = small('Method1', max_epochs=100, steps_per_epoch=2)
+    data = tiny_data()
+    _, primary = optimizer_groups(instantiate(data, cfg), 200)
+    study = SimpleNamespace(v8=SimpleNamespace(models={'Method1': cfg}))
+    assert fix_epochs(study, 'Method1', 10) == 10
+    _, refit = optimizer_groups(instantiate(data, cfg), 20)
+    assert refit == primary
+
+
+def test_aemc_refit_can_retain_only_the_linear_warm_start():
+    from types import SimpleNamespace
+    from helpers import tiny_data, training_pub
+    from v10.aemc_baseline import AEMCConfig, AEMCNE, train_aemcne
+    from v10.refit import fix_epochs
+
+    torch.set_num_threads(1)
+    cfg = AEMCConfig(main_hidden_dim=4, element_hidden_dim=3, initialization='identity-transfer',
+                     max_epochs=8, warm_start_epochs=2, eval_every=1, val_patience=3)
+    study = SimpleNamespace(v8=SimpleNamespace(models={}), aemcne=cfg)
+    assert fix_epochs(study, 'AEMC-NE', 0) == 0
+    data = tiny_data()
+    data.test_ratings_raw.fill_(float('nan'))
+    model = AEMCNE(data, cfg, torch.device('cpu'))
+    fitted = train_aemcne(training_pub(), model, data, cfg, chunk_size=32)
+    assert fitted['best_epoch'] == fitted['final_optimizer_steps'] == 0
+    assert fitted['warm_start_epochs'] == fitted['warm_start_optimizer_steps'] == 2
+
+
 def arguments(tmp_path, methods):
     file = tmp_path / 'settings.json'
     file.write_text(json.dumps(dict(models={f'Method{i}': dict(hidden_dim=12, probability_fit=False) for i in range(1, 8)})))
@@ -79,7 +114,9 @@ def test_sparsity_and_refit_are_applied_inside_isolated_workers(tmp_path, capsys
         primary = json.loads(row.primary_config_key)['config']
         current = json.loads(row.config_key)['config']
         changed = {k for k in primary if primary.get(k) != current.get(k)}
-        assert changed <= {'max_epochs', 'val_patience'}, changed
+        assert changed <= {'max_epochs', 'val_patience', 'encoder_decay_reference_epochs'}, changed
+        if 'encoder_decay_reference_epochs' in changed:
+            assert current['encoder_decay_reference_epochs'] == primary['max_epochs']
     process_file = root / 'refit/BiasMF/split_4101/seed_11/V8_JOB_PROCESS.json'
     process_record = process_file.read_bytes()
     run(['refit', '--resume', *args])

@@ -40,18 +40,18 @@ def fit_response(model,data):
     h,state=model.eval_state()
     u,i,target=data.val_users,data.val_items,data.val_ratings_raw
     if not len(u):raise ValueError('Empty response-selection population')
+    batches = [(u[s:s+model.cfg.batch_size], i[s:s+model.cfg.batch_size])
+               for s in range(0, len(u), model.cfg.batch_size)]
+    b = torch.cat([baseline(model, h, bu, bi).double().cpu() for bu, bi in batches])
+    y = target.double().cpu()
+    if not torch.isfinite(b).all() or not torch.isfinite(y).all():
+        raise FloatingPointError('Nonfinite response-selection population')
     candidates=[]
     raw_mse=None
     for q in geometry:
         model.geometry_scale.fill_(q)
-        raw_parts,base_parts=[],[]
-        for start in range(0,len(u),model.cfg.batch_size):
-            sl=slice(start,start+model.cfg.batch_size)
-            raw_parts.append(model.predict(h,state,u[sl],i[sl])[0].double().cpu())
-            base_parts.append(baseline(model,h,u[sl],i[sl]).double().cpu())
-        raw,b=torch.cat(raw_parts),torch.cat(base_parts)
-        y=target.double().cpu()
-        if not torch.isfinite(raw).all() or not torch.isfinite(b).all() or not torch.isfinite(y).all():
+        raw = torch.cat([model.predict(h, state, bu, bi)[0].double().cpu() for bu, bi in batches])
+        if not torch.isfinite(raw).all():
             raise FloatingPointError('Nonfinite response-selection population')
         if q==1.:raw_mse=float((raw-y).square().mean())
         values=list(scales)

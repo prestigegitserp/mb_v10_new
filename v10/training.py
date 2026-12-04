@@ -35,6 +35,8 @@ def _clip_gradients(parameters, max_norm):
 
 def optimizer_groups(model, total_steps):
     cfg = model.cfg
+    if cfg.encoder_decay_reference_epochs:
+        total_steps = cfg.encoder_decay_reference_epochs * cfg.steps_per_epoch
     total_steps = min(total_steps, cfg.encoder_decay_horizon_epochs * cfg.steps_per_epoch)
     decay = -math.expm1(math.log1p(-cfg.encoder_decay_budget)/max(total_steps, 1))/cfg.lr
     groups = {"encoder": [], "direction": [], "bias": [], "other": []}
@@ -207,10 +209,18 @@ def _train_mean(pub, model, data, trace):
                           save_test_predictions=False, compute_pearson_spearman=False)
     rng = torch.Generator().manual_seed(model.model_seed+48611)
     sampler=MaskSampler(data,cfg.mask_fraction,rng,cfg.mask_fraction_jitter)
+    fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
+    calibrated_selection = cfg.checkpoint_response_fit and not fixed_epochs
+    loo_history = None
+    if cfg.loo_reconstruction_weight and cfg.prediction_weight:
+        from .leave_one_out import LeaveOneOutHistory
+        loo_history = LeaveOneOutHistory(data, sampler.inverse)
+        loo_generator = torch.Generator()
     best, best_epoch, best_state, wait = float("inf"), 0, None, 0
     history = []
     target_count = 0
     full_target_count = 0
+    loo_target_count = 0
     step_count = 0
     radius_updates = 0
     recovered=recovery.restore(opt,rng)
@@ -226,7 +236,8 @@ def _train_mean(pub, model, data, trace):
         step_count=recovered["step_count"]
         radius_updates=recovered["radius_updates"]
         full_target_count=recovered["full_target_count"]
-    start_epoch=epoch+1 if wait<cfg.val_patience else cfg.max_epochs+1
+        loo_target_count=recovered.get('loo_target_count', 0)
+    start_epoch=epoch+1 if fixed_epochs or wait<cfg.val_patience else cfg.max_epochs+1
     for epoch in range(start_epoch, cfg.max_epochs+1):
         records = []
         for _ in range(cfg.steps_per_epoch):
@@ -240,7 +251,7 @@ def _train_mean(pub, model, data, trace):
             parts["L_masked_prediction"]=float(lp.detach())
             # v10 loss-weight study: alpha scales the rating-prediction term only
             # (alpha=1 is identical to V8). The auxiliary/AE term keeps its own beta.
-            lp=cfg.prediction_weight*(1-cfg.full_history_weight)*lp
+            lp=cfg.prediction_weight*(1-cfg.full_history_weight-cfg.loo_reconstruction_weight)*lp
             if isinstance(model, Method2) and cfg.consistency_weight:
                 thinner = include & (torch.rand(len(include), generator=rng).to(include.device) >= .15)
                 if not thinner.any():
@@ -261,7 +272,8 @@ def _train_mean(pub, model, data, trace):
             loss, aux_scale, conflict = _backward(model, lp, la)
             if cfg.gradient_diagnostics:
                 parts.update(model._v8_gradient_diagnostics)
-            if cfg.full_history_weight:
+            reconstruction_loss = 0.
+            if cfg.full_history_weight and cfg.prediction_weight:
                 # Separate backward releases the masked graph before context-
                 # dependent transport/reference buffers are rebuilt. One
                 # optimizer update accumulates both TRAIN objectives.
@@ -273,11 +285,24 @@ def _train_mean(pub, model, data, trace):
                 if isinstance(model, Method3) and cfg.prediction_loss_units == "gaussian":
                     full_loss = .5 * full_loss / cfg.radius_noise**2
                 if not torch.isfinite(full_loss):raise FloatingPointError("Nonfinite full-history reconstruction")
-                (cfg.full_history_weight*full_loss).backward()
+                weighted = cfg.prediction_weight * cfg.full_history_weight * full_loss
+                weighted.backward()
                 parts["L_full_observed_reconstruction"]=float(full_loss.detach())
-                parts["L_pred"]=float(lp.detach())+cfg.full_history_weight*float(full_loss.detach())
-                loss+=cfg.full_history_weight*float(full_loss.detach())
+                reconstruction_loss += float(weighted.detach())
                 full_target_count+=len(data.train_users)
+            if loo_history is not None:
+                loo_generator.manual_seed(model.model_seed + 70897 + step_count)
+                loo_loss, count = loo_history.loss(model, query, loo_generator)
+                if not torch.isfinite(loo_loss):
+                    raise FloatingPointError('Nonfinite leave-one-out reconstruction objective')
+                weighted = cfg.prediction_weight * cfg.loo_reconstruction_weight * loo_loss
+                weighted.backward()
+                parts['L_leave_one_out_reconstruction'] = float(loo_loss.detach())
+                reconstruction_loss += float(weighted.detach())
+                loo_target_count += count
+            if cfg.full_history_weight or loo_history is not None:
+                parts['L_pred'] = float(lp.detach()) + reconstruction_loss
+                loss += reconstruction_loss
             grad_norm=float(_clip_gradients(active,cfg.grad_clip or float("inf")))
             opt.step()
             model.clear_cache()
@@ -292,6 +317,7 @@ def _train_mean(pub, model, data, trace):
             trace.append(epoch=epoch,optimizer_step=step_count,prediction_targets_seen=target_count,
                 context_pairs=len(h.y),query_pairs=len(y),mask_probability=sampler.last_fraction,
                 full_observed_targets_seen=full_target_count,full_history_weight=cfg.full_history_weight,
+                leave_one_out_targets_seen=loo_target_count,
                 gradient_norm_before_clip=grad_norm,**records[-1])
         if epoch == 1 or epoch % cfg.eval_every == 0 or epoch == cfg.max_epochs:
             model.eval()
@@ -302,41 +328,61 @@ def _train_mean(pub, model, data, trace):
                 model.refresh_reference()
             model._v8_eval_epoch = epoch
             model._v8_mean_selection = True
+            calibration = {}
             try:
+                if calibrated_selection:
+                    from .response import fit_response
+                    calibration = fit_response(model, data)
                 metrics = pub.evaluate_publication_model(model, data, "val", metric_cfg=mc)
             finally:
                 model._v8_mean_selection = False
+                if calibrated_selection:
+                    # Preserve the training objective for the next update.
+                    model.response_fitted.fill_(False)
+                    model.response_scale.fill_(1.)
+                    model.geometry_scale.fill_(1.)
+                    model.clear_cache()
             value = float(metrics["RMSE"])
             if not math.isfinite(value):
                 raise FloatingPointError("Nonfinite V8 validation RMSE")
             record = {"epoch": epoch, "optimizer_steps": step_count,
                       "prediction_targets_seen": target_count, "val_RMSE": value,
                       "radius_block_updates": radius_updates,"elapsed_seconds":time.perf_counter()-start}
+            if calibration:
+                record.update(uncalibrated_val_RMSE=calibration['raw_val_RMSE'],
+                              val_geometry_scale=calibration['selected_geometry_scale'],
+                              val_response_scale=calibration['selected_scale'])
             logged=getattr(model,"_v8_last_train_rmse",None)
             if logged is not None and logged[0]==epoch:record["train_RMSE"]=logged[1]
             for key in records[0]:
                 record[key] = sum(r[key] for r in records)/len(records)
             history.append(record)
-            if value < best-1e-8 or (getattr(model, '_v104_fixed_epochs', False) and epoch == cfg.max_epochs):
+            if value < best-1e-8 or (fixed_epochs and epoch == cfg.max_epochs):
                 best, best_epoch, wait = value, epoch, 0
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             else:
                 wait += 1
                 # Persist before acting on the patience boundary.
                 pass
-        recovery.save(model,opt,rng,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,history=history,target_count=target_count,step_count=step_count,radius_updates=radius_updates,full_target_count=full_target_count),
-                      force=(wait>=cfg.val_patience or epoch==cfg.max_epochs))
-        if wait>=cfg.val_patience: break
+        early_stop = not fixed_epochs and wait>=cfg.val_patience
+        recovery.save(model,opt,rng,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,history=history,target_count=target_count,step_count=step_count,radius_updates=radius_updates,full_target_count=full_target_count,loo_target_count=loo_target_count),
+                      force=(early_stop or epoch==cfg.max_epochs))
+        if early_stop: break
     if best_state is None:
         raise RuntimeError("No valid V8 checkpoint")
     model.load_state_dict(best_state)
     model.eval()
     return dict(best_epoch=best_epoch, best_val_RMSE=best, history=history,
+                checkpoint_selection=('fixed_epoch' if fixed_epochs else
+                                      'calibrated_validation_rmse' if calibrated_selection else 'raw_validation_rmse'),
                 last_epoch=epoch, stopping_reason="validation_patience" if epoch < cfg.max_epochs else "epoch_budget",
                 best_checkpoint_at_budget=(best_epoch == cfg.max_epochs),
                 mean_optimizer_steps=step_count, prediction_targets_seen=target_count,
                 full_observed_targets_seen=full_target_count,
-                objective="masked query MSE plus labelled full-TRAIN reconstruction" if cfg.full_history_weight else "masked query MSE",
+                leave_one_out_targets_seen=loo_target_count,
+                objective=("masked query MSE plus exact leave-one-out decoder reconstruction" if loo_history is not None
+                           else "masked query MSE plus labelled full-TRAIN reconstruction" if cfg.full_history_weight
+                           else "masked query MSE"),
                 bias_warmup_steps=cfg.warmup_steps,
                 radius_block_updates=radius_updates,
                 radius_block_targets_seen=radius_updates*len(data.train_users),

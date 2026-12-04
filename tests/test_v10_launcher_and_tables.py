@@ -202,6 +202,18 @@ def test_paper_table_mean_sd_over_outer_splits_and_reference_protocols(tmp_path)
     assert '**' in (tmp_path / 'PAPER_TABLE.md').read_text(encoding='utf-8')
 
 
+def test_paired_results_distinguish_partial_coverage_and_missing_label_hashes(tmp_path):
+    from v10.paper_tables import build
+
+    splits = pd.DataFrame(dict(dataset=['ml-1m']*3, method=['Method1', 'AEMC-NE', 'Method1'],
+                               split_seed=[4101, 4101, 4102], model_seed=[11]*3,
+                               test_RMSE=[.83, .84, .82], test_pair_sha256=['a', 'a', 'b']))
+    build(tmp_path, splits, 'aemc-paper')
+    row = pd.read_csv(tmp_path/'PAIRED_BASELINES.csv').iloc[0]
+    assert (row.paired_runs, row.method_runs, row.baseline_runs) == (1, 2, 1)
+    assert not row.paired_test_hashes_verified
+
+
 def test_frozen_controls_skip_archived_architectures():
     from v10.lineage import frozen_controls
     v7 = frozen_controls('v7')

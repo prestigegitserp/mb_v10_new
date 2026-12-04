@@ -314,7 +314,9 @@ def installed(engine, options):
         if result.get("history"):
             result["history"][-1]['v8_training_budget']={key:result[key] for key in (
                 'best_epoch','best_val_RMSE','last_epoch','final_epoch','stopping_reason','best_checkpoint_at_budget',
-                'optimizer_steps','mean_optimizer_steps','prediction_targets_seen','full_observed_targets_seen','objective','radius_block_updates','bias_warmup_steps') if key in result}
+                'optimizer_steps','mean_optimizer_steps','prediction_targets_seen','full_observed_targets_seen',
+                'leave_one_out_targets_seen','checkpoint_selection','warm_start_optimizer_steps',
+                'final_optimizer_steps','objective','radius_block_updates','bias_warmup_steps') if key in result}
             for key in ("v8_routing","v8_probability","v8_execution","v8_response","source_lineage"):
                 if key in result:result["history"][-1][key]=result[key]
         prior=sum(restored_phases.values())

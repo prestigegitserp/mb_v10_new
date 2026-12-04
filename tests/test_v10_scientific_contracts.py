@@ -32,6 +32,110 @@ def test_support_readout_starts_at_identity_and_learns_bounded_shift():
     assert torch.all(after > before) and after.max() <= data.rating_max
 
 
+def test_adaptive_decoder_views_start_at_the_equal_mix():
+    torch.set_num_threads(1)
+    data = tiny_data()
+    original = instantiate(data, small('Method7'), 21).eval()
+    gated = instantiate(data, small('Method7', adaptive_view_readout=True), 21).eval()
+    u, i = data.val_users, data.val_items
+    h, state = gated.eval_state()
+    prediction, details = gated.predict(h, state, u, i)
+    torch.testing.assert_close(prediction, original.predict_raw_pairs(data, u, i), atol=0, rtol=0)
+    torch.testing.assert_close(details['item_view_weight'], torch.full_like(prediction, .5))
+    prediction.mean().backward()
+    assert gated.view_readout.grad.abs().sum() > 0
+
+
+def test_leave_one_out_matches_an_explicit_mask_including_duplicate_ratings():
+    from v10.leave_one_out import LeaveOneOutHistory
+
+    torch.set_num_threads(1)
+    data = tiny_data()
+    for attribute in ('train_users', 'train_items', 'train_ratings_raw', 'train_timestamps'):
+        value = getattr(data, attribute)
+        setattr(data, attribute, torch.cat([value, value[:1]]))
+    cfg = small('Method7', readout_mode='decoder', history_signal='centered', full_history_weight=0.,
+                loo_reconstruction_weight=.5, adaptive_view_readout=True)
+    model = instantiate(data, cfg, 27).eval()
+    pairs = data.train_users*data.num_items+data.train_items
+    _, inverse = pairs.unique(return_inverse=True)
+    selected = torch.tensor([0])
+    included = pairs != pairs[0]
+    loo = LeaveOneOutHistory(data, inverse)
+    direct = loo.predict(model, selected)
+    h = model.history(included)
+    explicit = model.predict(h, model.prepare(h), data.train_users[:1], data.train_items[:1])[0]
+    margin = cfg.mean_interior_epsilon * model.width
+    torch.testing.assert_close(direct.clamp(model.lo+margin, model.hi-margin), explicit, atol=2e-6, rtol=0)
+    data.train_ratings_raw[~included] = 5.
+    changed = LeaveOneOutHistory(data, inverse).predict(model, selected)
+    torch.testing.assert_close(direct, changed, atol=2e-6, rtol=0)
+
+
+def test_leave_one_out_trains_and_records_exposure_without_test_labels():
+    torch.set_num_threads(1)
+    data = validation_roles(tiny_data(), StudyConfig())
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small('Method7', history_signal='centered', full_history_weight=0.,
+                loo_reconstruction_weight=.5, loo_query_cap=3, adaptive_view_readout=True)
+    model = instantiate(data, cfg, 28)
+    result = train_v8(training_pub(), model, data, cfg, None)
+    assert 0 < result['leave_one_out_targets_seen'] <= 3*result['mean_optimizer_steps']
+    assert result['history'][-1]['L_leave_one_out_reconstruction'] > 0
+    assert torch.isfinite(model.predict_raw_pairs(data, data.val_users, data.val_items)).all()
+
+
+def test_full_history_term_obeys_the_prediction_loss_weight():
+    data = tiny_data()
+    cfg = small('Method1', prediction_weight=.2, full_history_weight=.45,
+                readout_mode='decoder', mechanism_auxiliary_weight=0.)
+    model = instantiate(data, cfg, 29)
+    assert set(model.prepare(model.history())) == {'zu', 'zi'}
+    result = train_v8(training_pub(), model, data, cfg, None)
+    row = result['history'][0]
+    expected = .2*(.55*row['L_masked_prediction'] + .45*row['L_full_observed_reconstruction'])
+    assert row['L_pred'] == pytest.approx(expected, rel=1e-6)
+
+
+def test_checkpoint_uses_the_validation_metric_of_the_calibrated_predictor():
+    data = tiny_data()
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small('Method1', readout_mode='residual', checkpoint_response_fit=True)
+    model = instantiate(data, cfg, 34)
+    result = train_v8(training_pub(), model, data, cfg, None)
+    assert result['checkpoint_selection'] == 'calibrated_validation_rmse'
+    for row in result['history']:
+        assert row['val_RMSE'] <= row['uncalibrated_val_RMSE'] + 1e-6
+    best = min(record['val_RMSE'] for record in result['history'])
+    actual = training_pub().evaluate_publication_model(model, data, 'val')['RMSE']
+    assert best == pytest.approx(actual, abs=1e-7)
+
+
+def test_chunked_gram_and_dense_readout_preserve_gradients():
+    from v10.aggregation import pair_dot, sum_outer
+
+    torch.manual_seed(38)
+    owners = torch.tensor([0, 3, 0, 1, 3])
+    rows = torch.randn(len(owners), 4, dtype=torch.float64, requires_grad=True)
+    expected = rows.new_zeros((5, 4, 4)).index_add(0, owners, rows[:, :, None]*rows[:, None, :])
+    actual = sum_outer(rows, owners, 5, chunk=2)
+    torch.testing.assert_close(actual, expected)
+    grad = torch.randn_like(actual)
+    torch.testing.assert_close(torch.autograd.grad(actual, rows, grad)[0],
+                               torch.autograd.grad(expected, rows, grad)[0])
+
+    left = torch.randn(10, 64, dtype=torch.float64, requires_grad=True)
+    right = torch.randn(6, 64, dtype=torch.float64, requires_grad=True)
+    counterpart = torch.tensor([5, 1, 5, 0, 1])
+    actual = pair_dot(left, right, owners, counterpart, chunk=2)
+    expected = (left[owners]*right[counterpart]).sum(-1)
+    torch.testing.assert_close(actual, expected)
+    grad = torch.randn_like(actual)
+    for a, b in zip(torch.autograd.grad(actual, (left, right), grad),
+                    torch.autograd.grad(expected, (left, right), grad)):
+        torch.testing.assert_close(a, b)
+
+
 @pytest.mark.parametrize('method',[f'Method{i}' for i in range(1,8)])
 def test_training_ignores_test_and_calibration_preserves_bounds(method,tmp_path):
     torch.set_num_threads(1)

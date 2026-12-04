@@ -14,9 +14,13 @@ RUN_KEY = ['dataset', 'method', 'split_seed', 'model_seed']
 
 def fix_epochs(cfg, method, epochs):
     """Freeze the epoch budget; the runtime retains that final mean checkpoint."""
+    if method == 'AEMC-NE' and int(epochs) == 0 and cfg.aemcne.warm_start_epochs:
+        cfg.aemcne.max_epochs = 0
+        return 0
     e = max(1, int(epochs))
     if method in cfg.v8.models:
         m = cfg.v8.models[method]
+        m.encoder_decay_reference_epochs = m.encoder_decay_reference_epochs or m.max_epochs
         m.max_epochs, m.val_patience = e, LARGE_PATIENCE
         m.validate()
     elif method == "Method8":
@@ -29,8 +33,7 @@ def fix_epochs(cfg, method, epochs):
     elif method == "AutoRec":
         cfg.autorec.max_epochs, cfg.autorec.val_patience = e, LARGE_PATIENCE
     elif method == "AEMC-NE":
-        cfg.aemcne.max_epochs, cfg.aemcne.val_patience = e, LARGE_PATIENCE
-        cfg.aemcne.warm_start_epochs = min(cfg.aemcne.warm_start_epochs, e)
+        cfg.aemcne.max_epochs = e
     else:
         raise ValueError(method)
     return e

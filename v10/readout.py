@@ -27,6 +27,20 @@ def reliability(model, history, users, items, base, geometric, decoder):
     return 2*torch.sigmoid(features @ model.readout_reliability)
 
 
+def combine_views(model, user_signal, item_signal, user_count, item_count):
+    """Mix the two directional decoders using available context and disagreement."""
+    if not hasattr(model, 'view_readout'):
+        return .5 * (user_signal + item_signal), None
+    u = user_count.log1p() / 8
+    i = item_count.log1p() / 8
+    disagreement = (user_signal - item_signal).detach().tanh()
+    level = (.5 * (user_signal + item_signal)).detach().tanh()
+    w = model.view_readout
+    item_weight = torch.sigmoid(w[0] + w[1]*u + w[2]*i + w[3]*u*i + w[4]*disagreement
+                                + w[5]*level + w[6]*disagreement*(i-u))
+    return .5 * (user_signal + item_signal) + (item_weight - .5)*(item_signal - user_signal), item_weight
+
+
 def _unadjusted_mean(model, history, state, users, items, geometric):
     cfg = model.cfg
     base = point_baseline(model,history,users,items)
@@ -44,14 +58,18 @@ def _unadjusted_mean(model, history, state, users, items, geometric):
         zu,zi=state['zu'],state['zi']
     from .aggregation import pair_dot
     chunk=getattr(cfg,'pair_dot_chunk',32768)
-    signal=.5*(pair_dot(zu,du.weight,users,items,chunk)+pair_dot(zi,di.weight,items,users,chunk))
+    cu, ci = history.user_counts[users], history.item_counts[items]
+    signal, item_weight = combine_views(model, pair_dot(zu,du.weight,users,items,chunk),
+                                        pair_dot(zi,di.weight,items,users,chunk), cu, ci)
+    views = {} if item_weight is None else {'item_view_weight': item_weight}
     decoder=base+model.width*signal
     anchor=decoder.clamp(model.lo,model.hi)
     if cfg.readout_mode == 'decoder':
-        return anchor.expand_as(geometric), dict(context_readout_gate=torch.ones_like(signal),decoder_mean=decoder)
+        if geometric is not None:
+            anchor = anchor.expand_as(geometric)
+        return anchor, dict(context_readout_gate=torch.ones_like(signal), decoder_mean=decoder, **views)
     tau=cfg.readout_count_tau
-    support=((history.user_counts[users]/(history.user_counts[users]+tau)
-              *history.item_counts[items]/(history.item_counts[items]+tau)).sqrt()
+    support=((cu/(cu+tau)*ci/(ci+tau)).sqrt()
              if cfg.readout_count_adaptive else torch.ones_like(signal))
     gain=reliability(model,history,users,items,base,geometric,decoder)
     gate=(cfg.readout_weight*support*gain).clamp(0,1)
@@ -60,10 +78,10 @@ def _unadjusted_mean(model, history, state, users, items, geometric):
         slack=torch.where(correction>=0,model.hi-anchor,anchor-model.lo)
         return anchor+scale*gate*slack*correction, dict(
             context_readout_gate=scale*gate,decoder_mean=decoder,geometric_residual=correction,
-            readout_reliability=gain)
+            readout_reliability=gain, **views)
     coupled=((1-gate)*geometric+gate*decoder).clamp(model.lo,model.hi)
     return anchor+scale*(coupled-anchor), dict(context_readout_gate=gate,
-                            decoder_mean=decoder,readout_reliability=gain)
+                            decoder_mean=decoder,readout_reliability=gain, **views)
 
 
 def context_mean(model, history, state, users, items, geometric):
