@@ -106,10 +106,17 @@ def test_spectral_features_are_removed_from_geometry_and_statistics_controls(tmp
     with context as (_, pub):
         base = engine.make_base(pub, args, 'ml-1m')
         m = base.v8.models['Method7']
-        m.conditional_response = m.spectral_response = True
+        m.conditional_response = m.spectral_response = m.spectral_neighbors = True
+        m.joint_spectral_weight, m.joint_probability_weight = .55, .08
         variants = {tag: cfg.v8.models['Method7'].validate() for tag,cfg in search.ablations(base)}
     assert variants['Method7__full'].spectral_response
     assert not variants['Method7__statistics_only'].spectral_response
+    assert not variants['Method7__statistics_only'].joint_spectral_weight
     assert not variants['Method7__geometry_only'].conditional_response
     assert not variants['Method7__no_spectral_response'].spectral_response
     assert variants['Method7__no_spectral_response'].conditional_response
+    assert not variants['Method7__no_local_spectral'].spectral_neighbors
+    assert variants['Method7__no_local_spectral'].joint_spectral_weight == .55
+    assert not variants['Method7__no_joint_probability'].joint_probability_weight
+    assert not variants['Method7__no_joint_spectral'].joint_spectral_weight
+    assert variants['Method7__no_joint_spectral'].spectral_neighbors

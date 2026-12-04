@@ -141,6 +141,9 @@ class ModelConfig:
     mechanism_auxiliary_weight: float = 1.0
     full_history_weight: float = 0.0
     probability_fit: bool = True
+    joint_probability_weight: float = 0.
+    joint_probability_cap: int = 4096
+    ordinal_law: str = 'tilted'
     history_degree_gate: bool = True
     history_residual_skip: bool = True
     cavity_degree_normalization: bool = True
@@ -186,6 +189,12 @@ class ModelConfig:
     conditional_response: bool = False
     spectral_response: bool = False
     spectral_rank: int = 96
+    spectral_neighbors: bool = False
+    joint_spectral_weight: float = 0.
+    spectral_exposure: float = .5
+    spectral_curvature: float = 0.
+    spectral_degree_penalty: float = 0.
+    spectral_ridge: float = 1.
     continuous_response: bool = True
     gradient_diagnostics: bool = False
     gradient_diagnostics_every: int = 10
@@ -237,12 +246,12 @@ class ModelConfig:
         flags.update({"readout_count_adaptive", "probability_fit", "wide_context_readout",
                       "adaptive_readout", "calibrate_geometry", "continuous_response", "gradient_diagnostics",
                       "autorec_context", "adaptive_view_readout", "checkpoint_response_fit", "quadratic_history",
-                      "conditional_response", "spectral_response"})
+                      "conditional_response", "spectral_response", "spectral_neighbors"})
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
         for name, value in vars(self).items():
-            if name in ("method", "lineage", "response_shrinkage", "prediction_loss_units", "fused_history", "history_signal", "moment_projection_mode", "readout_mode", "moment_refinement_link", "history_activation", "history_normalization", "loss_weighting"):
+            if name in ("method", "lineage", "response_shrinkage", "prediction_loss_units", "fused_history", "history_signal", "moment_projection_mode", "readout_mode", "moment_refinement_link", "history_activation", "history_normalization", "loss_weighting", "ordinal_law"):
                 continue
             if name in flags:
                 if not isinstance(value, bool):
@@ -270,10 +279,24 @@ class ModelConfig:
             raise ValueError('Leave-one-out reconstruction requires Method7 with centered history and a wide decoder')
         if self.checkpoint_response_fit and not self.response_shrinkage:
             raise ValueError('Calibrated checkpoint selection requires response fitting')
-        if self.spectral_response and not self.conditional_response:
-            raise ValueError('Spectral response needs a conditional response head')
+        if self.spectral_response and not (self.conditional_response or self.joint_spectral_weight):
+            raise ValueError('Spectral response needs a conditional head or a training gate')
+        if self.spectral_neighbors and not (self.spectral_response and self.conditional_response):
+            raise ValueError('Neighborhood correction requires a spectral conditional head')
+        if not 0 <= self.joint_spectral_weight <= 1 or (self.joint_spectral_weight and
+                (self.method != 'Method7' or not self.spectral_response)):
+            raise ValueError('The spectral training weight requires spectral response in Method7 and lies in [0,1]')
         if not isinstance(self.spectral_rank, int) or self.spectral_rank < 1:
             raise ValueError('Spectral response rank must be a positive integer')
+        if min(self.spectral_exposure, self.spectral_curvature, self.spectral_degree_penalty) < 0 or self.spectral_ridge <= 0:
+            raise ValueError('Invalid spectral feature or shrinkage weights')
+        if not 0 <= self.joint_probability_weight < 1:
+            raise ValueError('Joint probability weight must be in [0,1)')
+        if not isinstance(self.joint_probability_cap, int) or self.joint_probability_cap < 1:
+            raise ValueError('Joint probability query cap must be a positive integer')
+        if self.ordinal_law not in ('tilted', 'interval') or (self.method != 'Method7' and
+                (self.ordinal_law != 'tilted' or self.joint_probability_weight)):
+            raise ValueError('Joint probability and the interval law belong to Method7')
         if self.moment_projection_weight <= 0:
             raise ValueError("moment_projection_weight must be strictly positive")
         if self.moment_projection_mode not in ("metric", "mean-priority"):

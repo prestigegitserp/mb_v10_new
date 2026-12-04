@@ -16,6 +16,7 @@ from pathlib import Path
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
+VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6')
 RESULT_FILES = (
     "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
     "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",
@@ -214,23 +215,21 @@ def copy_run(root, datasets, destination, tables_only):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--v1000", action="append", type=Path, default=[], metavar="FOLDER",
-                        help="V10.0.0 run or results folder. Repeat for more folders.")
-    parser.add_argument("--v1003", action="append", type=Path, default=[], metavar="FOLDER",
-                        help="V10.0.3 run or results folder. Repeat for more folders.")
-    parser.add_argument('--v1004', action='append', type=Path, default=[], metavar='FOLDER',
-                        help='V10.0.4 run or results folder. Repeat for more folders.')
+    options = {f'v{version}': 'v' + version.replace('.', '') for version in VERSIONS}
+    for version, flag in options.items():
+        parser.add_argument(f'--{flag}', action='append', type=Path, default=[], metavar='FOLDER',
+                            help=f'{version} run or results folder. Repeat for more folders.')
     parser.add_argument("--output", type=Path, default=Path("v10_analysis_copy"), metavar="FOLDER",
                         help="Destination folder (default: ./v10_analysis_copy).")
     parser.add_argument("--tables-only", action="store_true", help="Copy data, logs and metadata only.")
     args = parser.parse_args(argv)
-    if not (args.v1000 or args.v1003 or args.v1004):
-        parser.error('Supply at least one of --v1000, --v1003, --v1004.')
+    if not any(getattr(args, flag) for flag in options.values()):
+        parser.error('Supply a versioned run folder, for example --v1006 FOLDER.')
 
     studies = {}
     try:
-        for version, folders in (('v10.0.0', args.v1000), ('v10.0.3', args.v1003), ('v10.0.4', args.v1004)):
-            for folder in folders:
+        for version, flag in options.items():
+            for folder in getattr(args, flag):
                 for root, dataset in discover_runs(folder.expanduser().resolve()):
                     studies.setdefault((version, root), set()).add(dataset)
         output = args.output.expanduser().resolve()

@@ -1,6 +1,6 @@
-# MBMF 10.0.5
+# MBMF 10.0.6
 
-Version 10.0.5 adds quadratic rating histories, two-view spectral regression, cross-fitted conditional response, and faster AEMC-NE and AutoRec training. [راهنمای اجرای ۱۰.۰.۵](docs/RELEASE_10_0_5_FA.md)
+Version 10.0.6 adds local spectral residuals, joint masked probability training, and paired Primary/Refit reports. [راهنمای اجرای ۱۰.۰.۶](docs/RELEASE_10_0_6_FA.md)
 
 - [README_FA.md](README_FA.md) — install, the three main commands, outputs
 - [notebooks/V10_Workflow_FA.ipynb](notebooks/V10_Workflow_FA.ipynb) — paper runs, Refit and resume in Jupyter
@@ -11,6 +11,6 @@ Version 10.0.5 adds quadratic rating histories, two-view spectral regression, cr
 ```bash
 python -m pip install -r requirements.txt
 python -m pytest -q tests
-python paper_v10.py --stage plan --profile paper --protocol aemc-paper --datasets ml-1m --output ./results_v105/aemc_1m
-python paper_v10.py --stage all --output ./results_v105/aemc_1m --include-refit --device cuda
+python paper_v10.py --stage plan --profile paper --protocol aemc-paper --datasets ml-1m --output ./results_v106/aemc_1m
+python paper_v10.py --stage all --output ./results_v106/aemc_1m --include-refit --device cuda
 ```

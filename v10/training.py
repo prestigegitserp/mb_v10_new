@@ -39,11 +39,13 @@ def optimizer_groups(model, total_steps):
         total_steps = cfg.encoder_decay_reference_epochs * cfg.steps_per_epoch
     total_steps = min(total_steps, cfg.encoder_decay_horizon_epochs * cfg.steps_per_epoch)
     decay = -math.expm1(math.log1p(-cfg.encoder_decay_budget)/max(total_steps, 1))/cfg.lr
-    groups = {"encoder": [], "direction": [], "bias": [], "other": []}
+    groups = {"encoder": [], "direction": [], "bias": [], "other": [], "shape": []}
     for name, p in model.named_parameters():
-        if not p.requires_grad or name == "delta" or name.startswith(("router.", "shape_heads.")):
+        if not p.requires_grad or name == "delta" or name.startswith("router."):
             continue
-        if "direction" in name:
+        if name.startswith('shape_heads.'):
+            groups['shape'].append(p)
+        elif "direction" in name:
             groups["direction"].append(p)
         elif "bias" in name:
             groups["bias"].append(p)
@@ -52,10 +54,11 @@ def optimizer_groups(model, total_steps):
         else:
             groups["other"].append(p)
     out = []
+    rates = {'direction': cfg.direction_lr, 'bias': cfg.bias_lr, 'shape': cfg.shape_lr}
     for name, params in groups.items():
         if params:
-            rate = cfg.direction_lr if name == "direction" else cfg.bias_lr if name == "bias" else cfg.lr
-            out.append(dict(params=params, lr=rate, weight_decay=decay if name == "encoder" else 0., name=name))
+            out.append(dict(params=params, lr=rates.get(name, cfg.lr),
+                            weight_decay=decay if name == "encoder" else 0., name=name))
     return out, decay
 
 
@@ -209,6 +212,12 @@ def _train_mean(pub, model, data, trace):
                           save_test_predictions=False, compute_pearson_spearman=False)
     rng = torch.Generator().manual_seed(model.model_seed+48611)
     sampler=MaskSampler(data,cfg.mask_fraction,rng,cfg.mask_fraction_jitter)
+    spectral_prior = None
+    if cfg.joint_spectral_weight:
+        from .spectral_training import out_of_fold_views
+        spectral_prior = out_of_fold_views(data, cfg, sampler.inverse)
+        if recovery.payload is None:
+            model.spectral.fit(data)
     fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
     calibrated_selection = cfg.checkpoint_response_fit and not fixed_epochs
     loo_history = None
@@ -221,6 +230,7 @@ def _train_mean(pub, model, data, trace):
     target_count = 0
     full_target_count = 0
     loo_target_count = 0
+    probability_target_count = 0
     step_count = 0
     radius_updates = 0
     recovered=recovery.restore(opt,rng)
@@ -237,6 +247,8 @@ def _train_mean(pub, model, data, trace):
         radius_updates=recovered["radius_updates"]
         full_target_count=recovered["full_target_count"]
         loo_target_count=recovered.get('loo_target_count', 0)
+        probability_target_count=recovered.get('probability_target_count', 0)
+        model._step = step_count
     start_epoch=epoch+1 if fixed_epochs or wait<cfg.val_patience else cfg.max_epochs+1
     for epoch in range(start_epoch, cfg.max_epochs+1):
         records = []
@@ -247,7 +259,11 @@ def _train_mean(pub, model, data, trace):
             state = model.prepare(h)
             u, i, y = data.train_users[query], data.train_items[query], data.train_ratings_raw[query]
             model.zero_grad(set_to_none=True)
-            lp, la, parts = model.loss_for_targets(h, state, u, i, y)
+            if spectral_prior is None:
+                lp, la, parts = model.loss_for_targets(h, state, u, i, y)
+            else:
+                lp, la, parts = model.loss_for_targets(h, state, u, i, y, spectral_prior=spectral_prior[query])
+            probability_target_count += parts.get('probability_query_pairs', 0)
             parts["L_masked_prediction"]=float(lp.detach())
             # v10 loss-weight study: alpha scales the rating-prediction term only
             # (alpha=1 is identical to V8). The auxiliary/AE term keeps its own beta.
@@ -280,7 +296,11 @@ def _train_mean(pub, model, data, trace):
                 model.clear_cache()
                 full_h=model.history()
                 full_state=model.prepare(full_h)
-                full_pred=model.predict(full_h,full_state,data.train_users,data.train_items)[0]
+                if spectral_prior is None:
+                    full_pred = model.predict(full_h, full_state, data.train_users, data.train_items)[0]
+                else:
+                    full_pred = model.member_predictions(full_h, full_state, data.train_users,
+                                                         data.train_items, spectral_prior=spectral_prior).mean(0)
                 full_loss=((full_pred-data.train_ratings_raw)/model.width).square().mean()
                 if isinstance(model, Method3) and cfg.prediction_loss_units == "gaussian":
                     full_loss = .5 * full_loss / cfg.radius_noise**2
@@ -318,6 +338,8 @@ def _train_mean(pub, model, data, trace):
                 context_pairs=len(h.y),query_pairs=len(y),mask_probability=sampler.last_fraction,
                 full_observed_targets_seen=full_target_count,full_history_weight=cfg.full_history_weight,
                 leave_one_out_targets_seen=loo_target_count,
+                probability_targets_seen=probability_target_count,
+                spectral_oof_folds=min(5, sampler.size) if spectral_prior is not None else 0,
                 gradient_norm_before_clip=grad_norm,**records[-1])
         if epoch == 1 or epoch % cfg.eval_every == 0 or epoch == cfg.max_epochs:
             model.eval()
@@ -365,13 +387,20 @@ def _train_mean(pub, model, data, trace):
                 # Persist before acting on the patience boundary.
                 pass
         early_stop = not fixed_epochs and wait>=cfg.val_patience
-        recovery.save(model,opt,rng,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,history=history,target_count=target_count,step_count=step_count,radius_updates=radius_updates,full_target_count=full_target_count,loo_target_count=loo_target_count),
+        recovery.save(model,opt,rng,dict(epoch=epoch,best=best,best_epoch=best_epoch,best_state=best_state,wait=wait,history=history,target_count=target_count,step_count=step_count,radius_updates=radius_updates,full_target_count=full_target_count,loo_target_count=loo_target_count,probability_target_count=probability_target_count),
                       force=(early_stop or epoch==cfg.max_epochs))
         if early_stop: break
     if best_state is None:
         raise RuntimeError("No valid V8 checkpoint")
     model.load_state_dict(best_state)
     model.eval()
+    objective = 'masked query MSE'
+    if cfg.joint_probability_weight and cfg.prediction_weight:
+        objective += ' and probabilistic score'
+    if loo_history is not None:
+        objective += ' plus exact leave-one-out decoder reconstruction'
+    elif cfg.full_history_weight:
+        objective += ' plus labelled full-TRAIN reconstruction'
     return dict(best_epoch=best_epoch, best_val_RMSE=best, history=history,
                 checkpoint_selection=('fixed_epoch' if fixed_epochs else
                                       'calibrated_validation_rmse' if calibrated_selection else 'raw_validation_rmse'),
@@ -380,9 +409,9 @@ def _train_mean(pub, model, data, trace):
                 mean_optimizer_steps=step_count, prediction_targets_seen=target_count,
                 full_observed_targets_seen=full_target_count,
                 leave_one_out_targets_seen=loo_target_count,
-                objective=("masked query MSE plus exact leave-one-out decoder reconstruction" if loo_history is not None
-                           else "masked query MSE plus labelled full-TRAIN reconstruction" if cfg.full_history_weight
-                           else "masked query MSE"),
+                probability_targets_seen=probability_target_count,
+                spectral_oof_folds=min(5, sampler.size) if spectral_prior is not None else 0,
+                objective=objective,
                 bias_warmup_steps=cfg.warmup_steps,
                 radius_block_updates=radius_updates,
                 radius_block_targets_seen=radius_updates*len(data.train_users),
@@ -655,7 +684,15 @@ def train_v8(pub, model, data, config, study):
             from .conditional_response import fit
             result['v8_response']['conditional'] = fit(model, data)
         if isinstance(model, Method7):
-            if model.cfg.probability_fit:
+            if model.cfg.joint_probability_weight and model.cfg.prediction_weight:
+                model.shape_heads.requires_grad_(False)
+                model.shape_fitted.fill_(True)
+                law = 'ordinal_interval_mixture' if model.interval_law else ('ordinal_mean_fibre' if model.ordinal else 'same-mean_beta_mixture_endpoint_clipped')
+                result['v8_probability'] = dict(status='JOINT_MASKED_TRAIN', law=law,
+                    masked_train_queries=result['probability_targets_seen'], loss_weight=model.cfg.joint_probability_weight,
+                    calibration_fit_size=0, calibration_hold_size=0, probability_metrics_available=True,
+                    mean_parameters_unchanged=False)
+            elif model.cfg.probability_fit:
                 result["v8_probability"] = fit_probability(model, data)
             else:
                 result["v8_probability"] = dict(status="SKIPPED_POINT_PREDICTION_PROTOCOL",mean_parameters_unchanged=True,

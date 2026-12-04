@@ -196,3 +196,26 @@ def test_refit_reports_only_matched_seeds_on_an_interrupted_study(tmp_path, monk
     assert checklist['complete_primary'] and checklist['missing_final_job_score_archives'] == 2
     assert checklist['refit'] == {'status': 'partial', 'paired_runs': 1, 'expected_runs': 2}
     assert not checklist['stages']['refit_train_plus_validation']
+
+
+def test_refit_probability_uses_the_same_finite_seed_pairs_in_both_means(tmp_path, monkeypatch):
+    from v10.refit import rebuild
+    from v10 import reporting
+
+    monkeypatch.setattr(reporting, 'generate_report', lambda *args, **kwargs: None)
+    folder = tmp_path / 'refit'
+    folder.mkdir()
+    rows = pd.DataFrame(dict(dataset='ml-100k', method='Method7', split_seed=[1, 1, 2], model_seed=[1, 2, 1],
+                             test_RMSE=[.8, .8, .9], test_Probability_NLL=[1.2, 2., None]))
+    rows.to_csv(tmp_path / 'final_locked_test_all.csv', index=False)
+    rows.assign(test_Probability_NLL=[1.1, None, 1.5]).to_csv(folder / 'refit_locked_test_all.csv', index=False)
+    rebuild(tmp_path, 'aemc-paper', plots=True)
+    summary = pd.read_csv(folder / 'REFIT_VS_PRIMARY.csv').iloc[0]
+    assert summary.paired_runs_test_RMSE == 3
+    assert summary.paired_runs_test_Probability_NLL == summary.paired_splits_test_Probability_NLL == 1
+    assert summary.primary_test_Probability_NLL == pytest.approx(1.2)
+    assert summary.refit_test_Probability_NLL == pytest.approx(1.1)
+    assert summary.change_test_Probability_NLL == pytest.approx(-.1)
+    gap = pd.read_csv(folder / 'PUBLISHED_TARGET_GAPS.csv').iloc[0]
+    assert gap.matches_reference_split_protocol and not gap.matches_reference_training_roles
+    assert (folder / 'figures/refit_probability.png').is_file()

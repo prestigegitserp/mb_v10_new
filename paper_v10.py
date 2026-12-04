@@ -38,7 +38,7 @@ BUDGET_KEYS = ('split_seeds', 'model_seeds', 'k', 'search_jobs_per_method', 'max
 DEFAULTS = dict(profile='light', protocol='common', datasets='ml-100k', data_root='./datasets', device='auto',
                 threads=4, storage='auto', host_budget_mb=512, ssd_budget_gb=64., cache_dir='./v10_cache',
                 no_plots=False, epoch_train_rmse='test-only', deterministic=False, include_temporal=False,
-                search_all_splits=False, include_refit=False, refit_monitor_fraction=.1,
+                search_all_splits=False, include_refit=False, refit_monitor_fraction=None,
                 baseline_paper_replay=False)
 FLEXIBLE = {'stage', 'dry_run', 'resume', 'loss_methods', 'no_plots', 'threads', 'storage', 'host_budget_mb',
             'ssd_budget_gb', 'cache_dir', 'device', 'epoch_train_rmse', 'output', 'include_temporal',
@@ -80,7 +80,7 @@ def parser():
     p.add_argument('--include-refit', action='store_true', default=None,
                    help="in 'all'/'develop': also refit winners on TRAIN+VAL and test them (separate table)")
     p.add_argument('--refit-monitor-fraction', type=float,
-                   help='refit: share of VALIDATION kept as a monitor set (default 0.1)')
+                   help='refit: share of VALIDATION held out (default 0.45 for ML-100K, 0.10 elsewhere)')
     p.add_argument('--search-all-splits', action='store_true', default=None,
                    help='strict per-split selection (search on every outer split; slower)')
     p.add_argument('--threads', type=int); p.add_argument('--host-budget-mb', type=int)
@@ -155,7 +155,8 @@ def resolve_recipe(a):
         raise ValueError('Smoke cannot use the paper profile')
     if values['threads'] < 1 or values['host_budget_mb'] < 0 or values['ssd_budget_gb'] <= 0:
         raise ValueError('Invalid resource budget')
-    if not 0 < values['refit_monitor_fraction'] < 1:
+    fraction = values['refit_monitor_fraction']
+    if fraction is not None and not 0 < fraction < 1:
         raise ValueError('Refit monitor fraction must be in (0,1)')
     for key in ('max_epochs', 'baseline_max_epochs', 'steps_per_epoch'):
         if values.get(key) is not None and values[key] < 1:
@@ -169,10 +170,14 @@ def resolve_recipe(a):
 
 def effective(a, dataset):
     """Use the recorded research budget when continuing a saved study."""
+    from v10.refit import monitor_fraction
     frozen = getattr(a, 'frozen_budgets', {})
     if dataset in frozen:
-        return frozen[dataset].copy()
+        out = frozen[dataset].copy()
+        out.setdefault('refit_monitor_fraction', monitor_fraction(dataset, a.refit_monitor_fraction))
+        return out
     out = budget_for(a.profile, dataset, a.protocol)
+    out['refit_monitor_fraction'] = monitor_fraction(dataset, a.refit_monitor_fraction)
     for key in BUDGET_KEYS:
         if getattr(a, key, None) is not None:
             out[key] = getattr(a, key)
@@ -260,7 +265,7 @@ def build_commands(a):
             if stage == 'lossweights':
                 extra += ['--loss-grid', str(b['loss_grid']), '--loss-refine-step', str(b['loss_refine_step'])]
             if stage == 'refit':
-                extra += ['--refit-monitor-fraction', str(a.refit_monitor_fraction)]
+                extra += ['--refit-monitor-fraction', str(b['refit_monitor_fraction'])]
             if stage == 'report-refit':
                 extra += ['--report-refit-only']
             elif stage == 'report' and a.stage == 'all':

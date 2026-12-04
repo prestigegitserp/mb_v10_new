@@ -57,6 +57,29 @@ def mean_tilt(logits, raw_mean, levels):
                            (levels-midpoint)/half)
 
 
+def ordinal_interval_mixture(logits, mean, levels, left, right, reference=.02):
+    """Mix distributions on intervals bracketing the requested ordinal mean."""
+    span = levels[right]-levels[left]
+    upper = ((mean[..., None]-levels[left])/span).clamp(0., 1.)
+    lower = 1.-upper
+    # Component weights vanish continuously at either endpoint.
+    coverage = lower*upper
+    active = coverage > 0
+    inside = active.any(-1, keepdim=True)
+    log_weight = logits.masked_fill(~active, -torch.inf) + coverage.clamp_min(1e-20).log()
+    weight = torch.softmax(torch.where(inside, log_weight, 0.), -1)
+    p = mean.new_zeros((*mean.shape, len(levels)))
+    p.scatter_add_(-1, left.expand(weight.shape), lower*weight)
+    p.scatter_add_(-1, right.expand(weight.shape), upper*weight)
+    # The full-support binomial on evenly spaced ratings has the same mean.
+    n = len(levels)-1
+    k = torch.arange(len(levels), device=levels.device, dtype=levels.dtype)
+    prob = ((mean-levels[0])/(levels[-1]-levels[0])).clamp(1e-7, 1.-1e-7)[..., None]
+    coefficients = torch.lgamma(k.new_tensor(n+1))-torch.lgamma(k+1)-torch.lgamma(n-k+1)
+    background = torch.softmax(coefficients+k*prob.log()+(n-k)*torch.log1p(-prob), -1)
+    return (1-reference)*torch.where(inside, p, background) + reference*background
+
+
 def ordinal_nll(probabilities, ratings, levels):
     if len(levels) < 2:
         raise ValueError("An ordinal law needs at least two levels")

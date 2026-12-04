@@ -52,7 +52,7 @@ def test_paper_aemc_uses_archived_notebook_budget(tmp_path, dataset):
     for _, _, command in commands[1:]:
         assert _value(command, '--split-seeds') == ','.join(map(str, range(4101, 4121)))
         assert _value(command, '--model-seeds') == '11'
-    assert _value(commands[2][2], '--refit-monitor-fraction') == '0.1'
+    assert _value(commands[2][2], '--refit-monitor-fraction') == ('0.45' if dataset == 'ml-100k' else '0.1')
     assert effective(a, dataset)['kstudy_k'] == '10,20,50'
 
 

@@ -38,6 +38,13 @@ def audited_trials(dataset, anchor):
     quadratic = ('quadratic_history', dict(quadratic_history=True))
     conditional = ('conditional_response', dict(conditional_response=True))
     spectral = ('spectral_response', dict(conditional_response=True, spectral_response=True))
+    local = dict(**spectral[1], spectral_neighbors=True,
+                 spectral_rank=192 if dataset == 'ml-1m' else 64)
+    if dataset == 'ml-100k':
+        local.update(spectral_exposure=.75, spectral_curvature=.5,
+                     spectral_ridge=1.25, spectral_degree_penalty=.25)
+    probability = dict(ordinal_law='interval', joint_probability_weight=.08)
+    jointly_trained = dict(**local, **probability, joint_spectral_weight=.55)
     quadratic_conditional = ('quadratic_conditional', dict(quadratic_history=True, conditional_response=True))
     view_gate = ('adaptive_decoder_views', dict(adaptive_view_readout=True))
     centered = dict(history_signal='centered', full_history_weight=0.,
@@ -49,7 +56,8 @@ def audited_trials(dataset, anchor):
         loss_m1 = dict(prediction_weight=.05, mechanism_auxiliary_weight=.95)
         loss_m6 = dict(prediction_weight=.25, mechanism_auxiliary_weight=.75)
         trials = {
-            'Method1': [('fixed_radii', dict(radius_enabled=False)), decoder,
+            'Method1': [('local_spectral_decoder', dict(readout_mode='decoder', **local)),
+                        ('fixed_radii', dict(radius_enabled=False)), decoder,
                         ('damped_geometry', dict(readout_weight=.15, checkpoint_response_fit=True)),
                         ('spectral_decoder', dict(readout_mode='decoder', **spectral[1])),
                         ('quadratic_decoder', dict(readout_mode='decoder', quadratic_history=True)),
@@ -82,7 +90,10 @@ def audited_trials(dataset, anchor):
                         ('no_transport_balanced_loss', dict(transport_enabled=False, **loss_m6)),
                         ('no_transport_support', dict(transport_enabled=False, support_readout_strength=.20)),
                         decoder],
-            'Method7': [spectral, conditional, support, decoder,
+            'Method7': [('local_spectral_response', local),
+                        ('local_joint_probability', dict(**local, **probability)),
+                        ('joint_spectral_probability', jointly_trained),
+                        spectral, conditional, support, decoder,
                         ('individual_mean_loss', dict(ensemble_mean_weight=0.)),
                         ('gated_history', dict(history_signal='gated')),
                         ('compact_dropout', dict(feature_dropout=.15)),
@@ -92,7 +103,8 @@ def audited_trials(dataset, anchor):
         }
     elif dataset == 'ml-100k':
         trials = {
-            'Method1': [('fixed_radii', dict(radius_enabled=False)), decoder, support],
+            'Method1': [('local_spectral_decoder', dict(readout_mode='decoder', **local)),
+                        ('fixed_radii', dict(radius_enabled=False)), decoder, support],
             'Method2': [('fixed_gate', dict(router_enabled=False)),
                         ('no_view_consistency', dict(consistency_weight=0.)), decoder, support],
             'Method3': [('global_radius', dict(context_radius=False)),
@@ -108,14 +120,19 @@ def audited_trials(dataset, anchor):
                         ('transport_weight_high', dict(transport_moment_weight=.1)), support,
                         ('prediction_emphasis', dict(prediction_weight=.75, mechanism_auxiliary_weight=.25)),
                         ('no_transport', dict(transport_enabled=False))],
-            'Method7': [quadratic, quadratic_conditional, conditional, support, view_gate, ('centered_masked_control', centered),
+            'Method7': [('local_spectral_response', dict(**quadratic[1], **local)),
+                        ('local_joint_probability', dict(**quadratic[1], **local, **probability)),
+                        ('joint_spectral_probability', dict(**quadratic[1], **jointly_trained)),
+                        quadratic, quadratic_conditional, conditional, support, view_gate, ('centered_masked_control', centered),
                         ('leave_one_out', loo), ('leave_one_out_adaptive_views', dict(**loo, adaptive_view_readout=True)),
                         decoder],
         }
     else:
         trials = {method: [support]}
-    if dataset == 'ml-1m' and method not in ('Method1', 'Method7'):
-        trials[method].append(spectral)
+    if dataset in ('ml-100k', 'ml-1m') and method not in ('Method1', 'Method7'):
+        trials[method].insert(0, ('local_spectral_response', local))
+        if dataset == 'ml-1m':
+            trials[method].append(spectral)
     if method != 'Method7':
         trials[method].append(conditional)
     variants = [(name, replace(anchor, **changes)) for name, changes in trials[method]]

@@ -21,7 +21,7 @@ from .numerics import (unit, sphere_exp, bounded_residual, smooth_gain,
                        signed_moment_projection, gaussian_bilinear_moments, residual_balance)
 from .numerics import signed_moment_priority_projection
 from .transport import AngularTransport
-from .laws import mean_tilt, ordinal_nll, mixture_variance
+from .laws import mean_tilt, ordinal_interval_mixture, ordinal_nll, mixture_variance
 from .readout import context_mean
 
 
@@ -83,7 +83,7 @@ class BaseModel(nn.Module):
             self.register_buffer('conditional_fitted', torch.tensor(False))
         if cfg.spectral_response:
             from .spectral_response import SpectralResponse
-            self.spectral = SpectralResponse(self.nu, self.ni, cfg.spectral_rank)
+            self.spectral = SpectralResponse(self.nu, self.ni, cfg)
         if cfg.support_readout_strength:
             self.support_readout = nn.Parameter(torch.zeros(8))
         if cfg.adaptive_view_readout and cfg.readout_mode != 'geometric':
@@ -111,6 +111,8 @@ class BaseModel(nn.Module):
     def load_state_dict(self, *args, **kwargs):
         result = super().load_state_dict(*args, **kwargs)
         self.clear_cache()
+        if self.cfg.spectral_neighbors:
+            self.spectral.clear_cache()
         return result
 
     def history(self, include=None):
@@ -1159,6 +1161,8 @@ class Method7(BaseModel):
         if cfg.autorec_context:
             self.ar_context = AutoRecContext(self.nu, self.ni, cfg.autorec_hidden, cfg.latent_dim).to(data.train_users.device)
         self.members = nn.ModuleList([MeanMember(data, cfg) for _ in range(cfg.ensemble_members)])
+        if cfg.joint_spectral_weight:
+            self.spectral_gate = nn.Parameter(torch.zeros(4))
         step = self.rating_step
         # Synthetic's declared step does not imply its generated labels are
         # quantized. Validate TRAIN labels before choosing an ordinal likelihood.
@@ -1171,6 +1175,13 @@ class Method7(BaseModel):
                   if self.ordinal else torch.linspace(self.lo, self.hi, 129, device=data.train_users.device))
         self.register_buffer("levels", levels)
         shape_dim = len(levels) if self.ordinal and cfg.shape_full else (1 if self.ordinal or not cfg.shape_full else 3)
+        self.interval_law = self.ordinal and cfg.ordinal_law == 'interval' and len(levels) <= 32
+        if self.interval_law:
+            left, right = torch.triu_indices(len(levels), len(levels), 1, device=levels.device)
+            self.register_buffer('interval_left', left)
+            self.register_buffer('interval_right', right)
+            if cfg.shape_full:
+                shape_dim = len(left)
         # Pair features: two 13-dimensional clean histories + mean and cosine.
         self.shape_heads = nn.ModuleList([nn.Sequential(nn.Linear(28, 32), nn.GELU(),
                                                         nn.Linear(32, shape_dim))
@@ -1178,7 +1189,7 @@ class Method7(BaseModel):
         for head in self.shape_heads:
             nn.init.zeros_(head[-1].weight)
             nn.init.zeros_(head[-1].bias)
-        self.shape_heads.requires_grad_(False)
+        self.shape_heads.requires_grad_(bool(cfg.joint_probability_weight))
         self.register_buffer("shape_fitted", torch.tensor(False))
 
     def prepare(self,h):
@@ -1195,10 +1206,23 @@ class Method7(BaseModel):
         if self.cfg.readout_mode != "geometric":state.update(zu=zu,zi=zi)
         return state
 
-    def response_values(self, h, state, u, i):
+    def response_values(self, h, state, u, i, *, spectral_prior=None):
         means=torch.stack([member.predict(h, s, u, i)
                            for member, s in zip(self.members, state["members"])])
         means, details = context_mean(self,h,state,u,i,means)
+        if self.cfg.joint_spectral_weight:
+            if spectral_prior is None and bool(self.spectral.fitted):
+                spectral_prior = torch.stack(self.spectral(u, i, self.width), -1)
+            if spectral_prior is not None:
+                user, item = spectral_prior.unbind(-1)
+                cu, ci = h.user_counts[u], h.item_counts[i]
+                su, si = cu/(cu+50.), ci/(ci+100.)
+                g = self.spectral_gate
+                item_weight = torch.sigmoid(g[0]+g[1]*(si-su)+.6)
+                anchor = torch.lerp(user, item, item_weight).clamp(self.lo, self.hi)
+                strength = self.cfg.joint_spectral_weight*torch.sigmoid(g[2]+g[3]*si)
+                means = torch.lerp(means, anchor, strength)
+                details['joint_spectral_gate'] = strength
         if bool(self.response_fitted):
             from .response import baseline
             base = baseline(self,h,u,i)
@@ -1208,8 +1232,8 @@ class Method7(BaseModel):
         means=means.clamp(self.lo+epsilon,self.hi-epsilon)
         return means, details
 
-    def member_predictions(self, h, state, u, i, *, diagnostics=False):
-        means, details = self.response_values(h, state, u, i)
+    def member_predictions(self, h, state, u, i, *, diagnostics=False, spectral_prior=None):
+        means, details = self.response_values(h, state, u, i, spectral_prior=spectral_prior)
         if self.cfg.conditional_response and bool(self.conditional_fitted):
             from .conditional_response import apply
             means = apply(self, h, means, details, u, i)
@@ -1225,11 +1249,10 @@ class Method7(BaseModel):
         means, details = self.member_predictions(h, s, u, i, diagnostics=True)
         return means.mean(0), {"member_mean_disagreement": means.var(0, unbiased=False), **details}
 
-    def loss_for_targets(self, h, s, u, i, y):
-        means = self.member_predictions(h, s, u, i)
-        # Separate MSE members. Their mixture is also reported; probability loss
-        # never updates a mean parameter. Deterministic bootstrap weights keep
-        # seeds distinct without dropping entire users from an ensemble member.
+    def loss_for_targets(self, h, s, u, i, y, *, spectral_prior=None):
+        means = self.member_predictions(h, s, u, i, spectral_prior=spectral_prior)
+        # Deterministic bootstrap weights keep the MSE members distinct without
+        # dropping an entire user's history. Joint training also scores the mixture.
         pair = u*self.ni+i
         weights = []
         for member in range(len(means)):
@@ -1244,6 +1267,11 @@ class Method7(BaseModel):
         individual=(weight*((means-y[None])/self.width).square()).mean()
         ensemble=((means.mean(0)-y)/self.width).square().mean()
         lp=(1-self.cfg.ensemble_mean_weight)*individual+self.cfg.ensemble_mean_weight*ensemble
+        probability_parts = {}
+        if self.cfg.joint_probability_weight:
+            score, count = self._joint_probability_loss(h, s, means, u, i, y)
+            lp = torch.lerp(lp, score, self.cfg.joint_probability_weight)
+            probability_parts = dict(L_joint_probability=float(score.detach()), probability_query_pairs=count)
         aux = y.new_zeros(())
         n = max(1, self._data.train_users.numel())
         for member in self.members:
@@ -1251,23 +1279,39 @@ class Method7(BaseModel):
                   +member.bias.item.weight.square().sum())/n/len(means)
         ensemble_bias=float(aux.detach())
         aux = aux+self.common_prior(s)
-        return lp, aux, {**self._last_prior_terms,"L_ensemble_bias":ensemble_bias,"L_pred": float(lp.detach()), "L_auxiliary": float(aux.detach()),
+        return lp, aux, {**self._last_prior_terms, **probability_parts,"L_ensemble_bias":ensemble_bias,"L_pred": float(lp.detach()), "L_auxiliary": float(aux.detach()),
                          "masked_target_RMSE": float((means.mean(0)-y).square().mean().detach().sqrt())}
 
-    def _shape_features(self, h, state, mean, u, i):
+    def _shape_features(self, h, state, mean, u, i, *, joint=False):
         cosine = (state["qu"][u]*state["qi"][i]).sum(-1)
-        return torch.cat([h.user_features[u], h.item_features[i],
-                           ((mean-self.mid)/self.width)[:, None], cosine[:, None]], -1).detach()
+        features = torch.cat([h.user_features[u], h.item_features[i],
+                              ((mean-self.mid)/self.width)[:, None], cosine[:, None]], -1)
+        return features if joint else features.detach()
+
+    def _shape_outputs(self, h, state, means, u, i, *, joint=False):
+        return [head(self._shape_features(h, member_state, means[j], u, i, joint=joint))
+                for j, (head, member_state) in enumerate(zip(self.shape_heads, state["members"]))]
 
     def _shape_states(self, h, state, u, i):
         means = self.member_predictions(h, state, u, i)
-        shapes = [head(self._shape_features(h, member_state, means[j], u, i))
-                  for j, (head, member_state) in enumerate(zip(self.shape_heads, state["members"]))]
-        return means, shapes
+        return means, self._shape_outputs(h, state, means, u, i)
 
-    def _beta_parameters(self, shape, mean):
+    def _ordinal_probs(self, shape, mean):
+        if self.interval_law:
+            if not self.cfg.shape_full:
+                span = (self.levels[self.interval_right]-self.levels[self.interval_left])/self.width
+                shape = shape*span.square()[None]
+            return ordinal_interval_mixture(shape, mean, self.levels, self.interval_left, self.interval_right)
+        if not self.cfg.shape_full:
+            r = (self.levels-self.mid)/self.half
+            shape = shape*r.square()[None]
+        return mean_tilt(shape, mean, self.levels)
+
+    def _beta_parameters(self, shape, mean, *, joint=False):
         eps = torch.finfo(mean.dtype).eps
-        p = ((mean.detach()-self.lo)/self.width).clamp(eps, 1-eps)
+        if not joint:
+            mean = mean.detach()
+        p = ((mean-self.lo)/self.width).clamp(eps, 1-eps)
         concentration = F.softplus(shape[:, :2])+0.1
         if not self.cfg.shape_full:
             concentration = concentration.expand(-1, 2)
@@ -1283,10 +1327,7 @@ class Method7(BaseModel):
         probabilities, beta_parameters = [], []
         for j, shape in enumerate(shapes):
             if self.ordinal:
-                if not self.cfg.shape_full:
-                    r = (self.levels-self.mid)/self.half
-                    shape = shape*r.square()[None]
-                probabilities.append(mean_tilt(shape, means[j].detach(), self.levels))
+                probabilities.append(self._ordinal_probs(shape, means[j].detach()))
             else:
                 # Continuous fallback: two beta components have the SAME mean.
                 # It is a different, explicitly labelled law, not a fictitious PMF
@@ -1313,23 +1354,42 @@ class Method7(BaseModel):
         return dict(mean=means.mean(0), member_means=means.T, variance=within+between, within_variance=within,
                     between_variance=between, beta_parameters=beta)
 
-    def probability_loss(self, h, state, u, i, y):
-        if self.ordinal:
-            _, prob, _ = self.probability_members(h, state, u, i)
-            mixture=torch.stack(prob).mean(0)
-            loss=ordinal_nll(mixture,y,self.levels).mean()
-            observed=(self.levels[None,:-1]>=y[:,None]).to(mixture.dtype)
-            rps=(mixture.cumsum(-1)[:,:-1]-observed).square().sum(-1).mean()
-            return loss+self.cfg.probability_rps_weight*rps
-        means, shapes = self._shape_states(h, state, u, i)
+    def _ordinal_scores(self, mixture, y):
+        loss = ordinal_nll(mixture, y, self.levels).mean()
+        observed = (self.levels[None, :-1] >= y[:, None]).to(mixture.dtype)
+        rps = (mixture.cumsum(-1)[:, :-1]-observed).square().sum(-1).mean()
+        return loss, rps
+
+    def _continuous_score(self, means, shapes, y, *, joint=False):
         t = ((y-self.lo)/self.width).clamp(1e-5, 1-1e-5)
         logs = []
         for mean, shape in zip(means, shapes):
-            a, b, _, log_weights = self._beta_parameters(shape, mean)
+            a, b, _, log_weights = self._beta_parameters(shape, mean, joint=joint)
             logpdf = ((a-1)*t[:, None].log()+(b-1)*torch.log1p(-t[:, None])
                       -torch.lgamma(a)-torch.lgamma(b)+torch.lgamma(a+b)-math.log(self.width))
             logs.append(torch.logsumexp(logpdf+log_weights, -1))
         return -(torch.logsumexp(torch.stack(logs), 0)-math.log(len(logs))).mean()
+
+    def probability_loss(self, h, state, u, i, y):
+        if self.ordinal:
+            _, prob, _ = self.probability_members(h, state, u, i)
+            nll, rps = self._ordinal_scores(torch.stack(prob).mean(0), y)
+            return nll+self.cfg.probability_rps_weight*rps
+        means, shapes = self._shape_states(h, state, u, i)
+        return self._continuous_score(means, shapes, y)
+
+    def _joint_probability_loss(self, h, state, means, u, i, y):
+        cap = self.cfg.joint_probability_cap
+        if len(y) > cap:
+            rng = torch.Generator().manual_seed(self.model_seed+52243+self._step)
+            selected = torch.randperm(len(y), generator=rng)[:cap].to(u.device)
+            u, i, y, means = u[selected], i[selected], y[selected], means[:, selected]
+        shapes = self._shape_outputs(h, state, means, u, i, joint=True)
+        if self.ordinal:
+            laws = torch.stack([self._ordinal_probs(shape, mean) for shape, mean in zip(shapes, means)])
+            nll, rps = self._ordinal_scores(laws.mean(0), y)
+            return rps/(len(self.levels)-1)+.05*nll, len(y)
+        return .1*self._continuous_score(means, shapes, y, joint=True), len(y)
 
 
 MODEL_CLASSES = {f"Method{i}": cls for i, cls in enumerate(

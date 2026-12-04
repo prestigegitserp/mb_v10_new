@@ -6,10 +6,21 @@ import hashlib
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 LARGE_PATIENCE = 1_000_000
 RUN_KEY = ['dataset', 'method', 'split_seed', 'model_seed']
+POINT_METRICS = ('test_RMSE', 'test_MAE')
+PROBABILITY_METRICS = ('test_Probability_NLL', 'test_RankedProbabilityScore', 'test_Brier_multiclass')
+
+
+def monitor_fraction(dataset, requested=None):
+    """Use a larger held-out calibration set when MovieLens validation is small."""
+    fraction = (.45 if dataset == 'ml-100k' else .1) if requested is None else float(requested)
+    if not 0 < fraction < 1:
+        raise ValueError('Refit monitor fraction must be in (0,1)')
+    return fraction
 
 
 def fix_epochs(cfg, method, epochs):
@@ -57,9 +68,7 @@ def run(pub, core, base, root, args):
     winners = winners[winners.method.isin(base.methods)]
     jobs = search.build_jobs(pub, base, engine.numbers(args.k), args.scan_mode)
     plan, _ = prepare_locked_plan(base, root, winners, jobs)   # provenance check only
-    fraction = float(args.refit_monitor_fraction)
-    if not 0 < fraction < 1:
-        raise ValueError('Refit monitor fraction must be in (0,1)')
+    fraction = monitor_fraction(base.data.dataset, args.refit_monitor_fraction)
     out = root / "refit"
     out.mkdir(parents=True, exist_ok=True)
     study = dict(protocol=base.v8.protocol, primary_sha256=hashlib.sha256(final_file.read_bytes()).hexdigest(),
@@ -169,33 +178,37 @@ def rebuild(root, protocol, *, plots=True, reuse=False):
     refit = pd.read_csv(combined) if combined.is_file() else _completed_jobs(root, final)
     if refit.empty:
         return
-    metrics = [col for col in ('test_RMSE', 'test_MAE') if col in final and col in refit]
+    metrics = [col for col in (*POINT_METRICS, *PROBABILITY_METRICS) if col in final and col in refit]
     primary_metrics = final[RUN_KEY + metrics].rename(columns={col: 'primary_' + col for col in metrics})
     refit = refit.drop(columns=['primary_' + col for col in metrics], errors='ignore')
     refit = refit.merge(primary_metrics, on=RUN_KEY, how='left', validate='one_to_one', indicator=True)
     if not refit.pop('_merge').eq('both').all():
         raise ValueError('Refit results without a primary method/split/seed match')
     for col in metrics:
-        refit['delta_' + col] = refit[col] - refit['primary_' + col]
+        previous = refit['primary_' + col]
+        paired = np.isfinite(previous) & np.isfinite(refit[col])
+        refit['delta_' + col] = (refit[col] - previous).where(paired)
     refit['artifact_root'] = [str(out / row.method / f'split_{row.split_seed}' / f'seed_{row.model_seed}')
                               for row in refit.itertuples()]
     fields = RUN_KEY + [name for name in ('selected_search_job', 'refit_epochs', 'best_epoch', 'refit_train_pairs',
                                           'refit_monitor_pairs', 'test_cohort_verification') if name in refit]
     pair_rows = refit[fields + [name for col in metrics for name in ('primary_' + col, col, 'delta_' + col)]]
     _write(pair_rows, out / 'REFIT_PAIRED_RUNS.csv')
-    outer = pair_rows.groupby(['dataset', 'method', 'split_seed'], as_index=False)[
-        [name for col in metrics for name in ('primary_' + col, col, 'delta_' + col)]].mean()
     rows = []
-    for method, matched in outer.groupby('method'):
-        raw = pair_rows[pair_rows.method == method]
-        item = dict(method=method, outer_splits=len(matched), paired_runs=len(raw),
-                    primary_runs=int(final.method.eq(method).sum()))
+    for (dataset, method), raw in pair_rows.groupby(['dataset', 'method']):
+        primary_count = final.dataset.eq(dataset) & final.method.eq(method)
+        item = dict(dataset=dataset, method=method, outer_splits=raw.split_seed.nunique(),
+                    paired_runs=len(raw), primary_runs=int(primary_count.sum()))
         for col in metrics:
-            delta = matched['delta_' + col]
-            item.update({f'primary_{col}': matched['primary_' + col].mean(),
-                         f'refit_{col}': matched[col].mean(), f'change_{col}': delta.mean(),
-                         f'sd_change_{col}': delta.std(), f'better_splits_{col}': int(delta.lt(0).sum())})
-        item['change'] = item['change_test_RMSE']
+            columns = ['primary_' + col, col, 'delta_' + col]
+            matched = raw.dropna(subset=[columns[2]])
+            outer = matched.groupby('split_seed')[columns].mean()
+            delta = outer[columns[2]]
+            item.update({f'primary_{col}': outer[columns[0]].mean(),
+                         f'refit_{col}': outer[col].mean(), f'change_{col}': delta.mean(),
+                         f'sd_change_{col}': delta.std(), f'better_splits_{col}': int(delta.lt(0).sum()),
+                         f'paired_runs_{col}': len(matched), f'paired_splits_{col}': len(outer)})
+        item['change'] = item.get('change_test_RMSE', np.nan)
         if {'refit_epochs', 'best_epoch'} <= set(raw):
             item['last_epoch_used_rate'] = raw.best_epoch.eq(raw.refit_epochs).mean()
         rows.append(item)
@@ -217,21 +230,28 @@ def rebuild(root, protocol, *, plots=True, reuse=False):
         _write(pd.read_csv(comparison), table_dir / 'refit_paper_reference.csv')
     generate_report(out, refit, plots=plots, compact=True, reuse=reuse)
     if plots:
-        _plot(out, summary, metrics, scope)
+        for name, family in [('refit_vs_primary', POINT_METRICS), ('refit_probability', PROBABILITY_METRICS)]:
+            available = [col for col in family if col in metrics and summary['change_' + col].notna().any()]
+            if available:
+                _plot(out, summary, available, scope, name)
     return status
 
 
-def _plot(out, summary, metrics, scope):
+def _plot(out, summary, metrics, scope, name):
     from .figures import _save, _smoke, _style
-    ordered = summary.sort_values('change_test_RMSE', ascending=False)
+    columns = ['change_' + col for col in metrics]
+    ordered = summary.dropna(subset=columns, how='all').sort_values(columns[0], ascending=False)
     with _style() as plt:
         fig, axes = plt.subplots(1, len(metrics), squeeze=False, sharey=True,
                                  figsize=(3.8 * len(metrics), max(3, .26 * len(ordered) + 1.4)),
                                  constrained_layout=True)
         for axis, col in zip(axes.flat, metrics):
-            values = ordered['change_' + col]
-            axis.barh(ordered.method, values, color=['#0072B2' if value < 0 else '#D55E00' for value in values])
+            matched = ordered.dropna(subset=['change_' + col])
+            values = matched['change_' + col]
+            axis.barh(matched.method, values, color=['#0072B2' if value < 0 else '#D55E00' for value in values])
             axis.axvline(0, color='#64717B', linewidth=.8)
-            axis.set_xlabel('Refit − Primary ' + col.removeprefix('test_'))
-        fig.suptitle(f'Matched TEST change · {scope} · {int(ordered.paired_runs.sum())} runs')
-        _save(fig, out / 'figures', 'refit_vs_primary', _smoke(out))
+            axis.set_xlabel('Refit − Primary ' + {'test_Probability_NLL': 'NLL',
+                'test_RankedProbabilityScore': 'RPS', 'test_Brier_multiclass': 'Brier'}.get(col, col.removeprefix('test_')))
+            axis.set_title(f"{int(matched['paired_runs_' + col].sum())} matched runs")
+        fig.suptitle(f'Matched TEST change · {scope}')
+        _save(fig, out / 'figures', name, _smoke(out))

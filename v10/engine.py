@@ -511,7 +511,7 @@ def main(argv=None):
     ap.add_argument('command',choices=['plan','all','scan','final','test','main','ablation','ablation-fixed','kstudy','calibration','sparsity','density','temporal','convergence','audit','curves','self-test','report','ensemble','lossstudy','lossweights','refit','optimize'])
     ap.add_argument('--optimize-level',choices=['light','full'],default='full',help='optimize: size of the factor and loss-weight grids')
     ap.add_argument('--optimize-validation-only', action='store_true', help='optimize: omit the optional locked TEST comparisons')
-    ap.add_argument('--refit-monitor-fraction',type=float,default=.1,help='refit: share of VALIDATION kept out of training as a monitor set')
+    ap.add_argument('--refit-monitor-fraction',type=float,help='refit: share of VALIDATION held out (0.45 for ML-100K, 0.10 elsewhere)')
     ap.add_argument('--report-refit-only', action='store_true', help='report: rebuild only the Refit statistics, workbook and figures')
     ap.add_argument('--reuse-ready-reports', action='store_true', help='report: reuse matching primary and Refit reports produced by all')
     ap.add_argument('--loss-methods')

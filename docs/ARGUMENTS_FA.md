@@ -33,7 +33,7 @@
 | `--optimize-level` | light در پروفایل light، full در paper | اندازهٔ شبکهٔ مرحلهٔ `optimize` (بخش ۹) |
 | `--optimized-configs` | ندارد | فایل `OPTIMIZED_CONFIGS.json` یک اجرای optimize؛ تنظیمات بهینه به‌عنوان نامزد `optimized__MethodX` وارد scan می‌شوند و فقط اگر VALIDATION انتخابشان کند به TEST می‌روند |
 | `--include-refit` | خاموش | در `all` و `develop`، بعد از `test` مرحلهٔ `refit` هم اجرا شود |
-| `--refit-monitor-fraction` | 0.1 | سهمی از VALIDATION که در refit آموزش نمی‌بیند و فقط برای کد checkpoint می‌ماند (حداقل ۳۰ امتیاز) |
+| `--refit-monitor-fraction` | 0.45 برای ML‑100K، 0.10 برای سایر داده‌ها | سهم VALIDATION برای پایش و کالیبراسیون Refit، با حداقل ۳۰ امتیاز در صورت وجود |
 | `--search-all-splits` | خاموش | انتخاب سخت‌گیرانه: جست‌وجو روی همهٔ splitها و انتخاب جدا برای هر split (کندتر؛ مثل نسخهٔ ۸) |
 | `--blend-methods` | ندارد | کنترل اختیاری ترکیب دو مدل، مثل `AutoRec,Method7`؛ وزن فقط با VALIDATION و جدا گزارش می‌شود |
 | `--threads` | 4 | رشته‌های CPU |

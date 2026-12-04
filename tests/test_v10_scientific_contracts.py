@@ -103,8 +103,9 @@ def test_quadratic_history_starts_at_identity_and_learns_from_masked_context():
     assert quadratic.item_encoder.curvature.weight.grad.abs().sum() > 0
 
 
-@pytest.mark.parametrize('method, spectral', [('Method1', False), ('Method7', False), ('Method7', True)])
-def test_conditional_response_cross_fits_and_restores_bounded_prediction(method, spectral, tmp_path):
+@pytest.mark.parametrize('method, spectral, local', [('Method1', False, False), ('Method7', False, False),
+                                                    ('Method7', True, False), ('Method7', True, True)])
+def test_conditional_response_cross_fits_and_restores_bounded_prediction(method, spectral, local, tmp_path):
     from v10.checkpoints import save, load
     from v10.conditional_response import fit, _folds
 
@@ -112,11 +113,12 @@ def test_conditional_response_cross_fits_and_restores_bounded_prediction(method,
     data = tiny_data()
     data.num_users = data.num_items = 24
     data.test_ratings_raw.fill_(float('nan'))
-    cfg = small(method, conditional_response=True, spectral_response=spectral, spectral_rank=6)
+    cfg = small(method, conditional_response=True, spectral_response=spectral, spectral_neighbors=local,
+                spectral_rank=6, spectral_curvature=.5 if local else 0.)
     model = instantiate(data, cfg, 33).eval()
     pairs = torch.arange(24*24)
     observed = data.train_users*24+data.train_items
-    pairs = pairs[~torch.isin(pairs, observed)][:180]
+    pairs = pairs[~torch.isin(pairs, observed)][:240]
     data.val_users, data.val_items = pairs//24, pairs%24
     u, i = data.val_users, data.val_items
     before = model.predict_raw_pairs(data, u, i).detach()
@@ -128,7 +130,7 @@ def test_conditional_response_cross_fits_and_restores_bounded_prediction(method,
     got = model.predict_raw_pairs(data, u, i)
     assert got.min() >= 1 and got.max() <= 5
     folds = _folds(pairs.repeat(2))
-    assert torch.equal(folds[:180], folds[180:])
+    assert torch.equal(folds[:len(pairs)], folds[len(pairs):])
     if method == 'Method7':
         with torch.no_grad():
             dist = model.distribution(data, u, i)
@@ -137,6 +139,82 @@ def test_conditional_response_cross_fits_and_restores_bounded_prediction(method,
     save(path, model, config=cfg, data=data)
     restored, _ = load(path, data, 'cpu')
     torch.testing.assert_close(got, restored.predict_raw_pairs(data, u, i), atol=0, rtol=0)
+
+
+def test_local_neighbor_self_exclusion_survives_bounded_bank():
+    from v10.local_spectral import ResidualNeighbors
+
+    rows = np.arange(5000)
+    owners, targets = np.tile(rows, 2), np.repeat([0, 1], len(rows))
+    projection = np.eye(2, dtype=np.float32)
+    decoder = np.zeros((2, 2), dtype=np.float32)
+    bank = np.linspace(-1., 1., len(rows), dtype=np.float32)
+    sampled = np.linspace(0, len(rows)-1, 4096, dtype=np.int64)
+    query = np.array([sampled[0], np.setdiff1d(rows, sampled)[0]])
+
+    def predict(changed):
+        signal = np.r_[bank, np.ones_like(bank)]
+        signal[query] = changed
+        codes = np.stack((signal[:len(rows)], signal[len(rows):]), -1) / np.sqrt(np.float32(2))
+        neighbors = ResidualNeighbors(owners, targets, [signal], codes, projection, decoder)
+        assert neighbors.predict(query[:0], targets[:0]).shape == (0,)
+        return neighbors.predict(query, np.zeros(2, dtype=np.int64))
+
+    # Change the two queried edges independently, covering owners sampled in
+    # the bank and owners skipped by the deterministic cap.
+    expected = predict(bank[query])
+    changed = predict([12., bank[query[1]]])
+    np.testing.assert_allclose(changed[0], expected[0], atol=1e-6)
+    assert abs(changed[1]-expected[1]) > 1e-3
+    np.testing.assert_allclose(predict([bank[query[0]], -15.])[1], expected[1], atol=1e-6)
+
+
+def test_spectral_training_excludes_both_copies_of_each_query():
+    from v10.spectral_training import out_of_fold_views
+
+    torch.set_num_threads(1)
+    data = tiny_data()
+    for name in ('train_users', 'train_items', 'train_ratings_raw'):
+        value = getattr(data, name)
+        setattr(data, name, torch.cat((value, value[:1])))
+    _, groups = (data.train_users*data.num_items+data.train_items).unique(return_inverse=True)
+    cfg = small('Method7', spectral_response=True, spectral_rank=6, joint_spectral_weight=.55)
+    expected = out_of_fold_views(data, cfg, groups)
+    data.train_ratings_raw[[0, -1]] = 5.
+    changed = out_of_fold_views(data, cfg, groups)
+    torch.testing.assert_close(expected[[0, -1]], changed[[0, -1]], atol=0, rtol=0)
+    assert (expected-changed).abs().max() > 1e-4
+
+
+@pytest.mark.parametrize('continuous', [False, True])
+def test_joint_probability_updates_mean_and_shape_without_test(continuous):
+    torch.set_num_threads(1)
+    data = validation_roles(tiny_data(continuous), StudyConfig())
+    data.test_ratings_raw.fill_(float('nan'))
+    point = small('Method7', spectral_response=True, spectral_rank=6,
+                  joint_spectral_weight=.55, ordinal_law='interval')
+    joint = replace(point, joint_probability_weight=.08, joint_probability_cap=5).validate()
+    control = instantiate(data, point, 16)
+    model = instantiate(data, joint, 16)
+    train_v8(training_pub(), control, data, point, None)
+    result = train_v8(training_pub(), model, data, joint, None)
+    assert result['spectral_oof_folds'] == 5
+    assert 0 < result['probability_targets_seen'] <= 5*result['mean_optimizer_steps']
+    assert result['v8_probability']['status'] == 'JOINT_MASKED_TRAIN'
+    assert any(head[-1].weight.abs().sum() > 0 for head in model.shape_heads)
+    u, i = data.val_users, data.val_items
+    pred = model.predict_raw_pairs(data, u, i)
+    assert not torch.allclose(pred, control.predict_raw_pairs(data, u, i))
+    law = model.distribution(data, u, i)
+    torch.testing.assert_close(law['mean'], pred)
+    if continuous:
+        for member, (alpha, beta, _) in enumerate(law['beta_parameters']):
+            mean = data.rating_min + model.width*alpha/(alpha+beta)
+            torch.testing.assert_close(mean, law['member_means'][:, member, None].expand_as(mean))
+    else:
+        assert model.interval_law and torch.all(law['probabilities'] > 0)
+        torch.testing.assert_close(law['probabilities'].sum(-1), torch.ones_like(pred))
+        torch.testing.assert_close(law['probabilities'] @ law['levels'], pred)
 
 
 def test_full_history_term_obeys_the_prediction_loss_weight():

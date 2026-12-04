@@ -69,8 +69,8 @@ def installed(engine, options):
         cfg.save_candidate_checkpoints=options.retain_candidates=="all"
         cfg.save_predictions=True;cfg.save_selected_checkpoints=True
         if cfg.v8.protocol!="common":
-            # Point-only Method7 uses the SAME complete selection population.
-            # Its probability heads are neither fitted nor reported here.
+            # Reserve all validation for point selection. Optional joint
+            # probability heads are fit exclusively on masked TRAIN queries.
             cfg.v8.models["Method7"].probability_fit=False
             # aemc-mcar/aemc-mnar draw their roles per rating (transforms.missingness_roles);
             # these fractions are only the nominal record for those two protocols.
@@ -315,7 +315,8 @@ def installed(engine, options):
             result["history"][-1]['v8_training_budget']={key:result[key] for key in (
                 'best_epoch','best_val_RMSE','last_epoch','final_epoch','stopping_reason','best_checkpoint_at_budget',
                 'optimizer_steps','mean_optimizer_steps','prediction_targets_seen','full_observed_targets_seen',
-                'leave_one_out_targets_seen','checkpoint_selection','warm_start_optimizer_steps',
+                'leave_one_out_targets_seen','probability_targets_seen','spectral_oof_folds',
+                'checkpoint_selection','warm_start_optimizer_steps',
                 'final_optimizer_steps','objective','radius_block_updates','bias_warmup_steps') if key in result}
             for key in ("v8_routing","v8_probability","v8_execution","v8_response","source_lineage"):
                 if key in result:result["history"][-1][key]=result[key]
@@ -431,6 +432,8 @@ def installed(engine, options):
                     pub.save_prediction_archive_v8(target,data,prediction,"train")
                 if isinstance(model,BaseModel) and model.v8_method=="Method7" and bool(model.shape_fitted):
                     for role in ("fit","hold"):
+                        if not len(getattr(data, f'v8_calibration_{role}_users')):
+                            continue
                         clone=copy.copy(data)
                         for part,key in (("users","users"),("items","items"),("ratings_raw","ratings")):
                             setattr(clone,"val_"+part,getattr(data,f"v8_calibration_{role}_{key}"))
@@ -628,15 +631,14 @@ def run_calibration(pub, core, base, dsroot, args, *, locked_scope):
     import pandas as pd
     if "Method7" not in base.methods:
         return
-    if not base.v8.models["Method7"].probability_fit:
-        print("[V8] Probability calibration is a separate disjoint-role study; skipped in point-only paper protocol",flush=True)
-        return
     path = Path(dsroot)/"search"/"hyperparameter_validation_all.csv"
     table = pd.read_csv(path)
     table = table[table.method == "Method7"].copy()
     criterion = "val_Probability_NLL"
-    if criterion not in table:
-        raise ValueError("V8 scan must expose its actual ordinal/beta likelihood before calibration selection")
+    if criterion not in table or not np.isfinite(table[criterion]).any():
+        print('[V8] No validation likelihood available from Method7 scan; calibration skipped', flush=True)
+        return
+    table = table[np.isfinite(table[criterion])]
     winners, _ = select_validation_winners(table, len(base.core_config.split_seeds),
                                           len(base.core_config.model_seeds), metric=criterion)
     root = Path(dsroot)/"calibration"

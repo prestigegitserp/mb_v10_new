@@ -11,6 +11,8 @@ from .laws import ordinal_nll
 @torch.no_grad()
 def distribution_metrics(model, data, split, chunk_size=4096):
     u, i, y = [getattr(data, f"{split}_{part}") for part in ("users", "items", "ratings_raw")]
+    if not len(u):
+        return {}, {}
     h, state = model.eval_state()
     collected, nll = {}, []
     for start in range(0, len(u), chunk_size):
@@ -63,7 +65,7 @@ def evaluator(pub, original, archive_cache):
             return original(model, data, split, metric_cfg=metric_cfg, chunk_size=chunk_size,
                             return_predictions=return_predictions)
         # Avoid computing shape laws during mean checkpoint selection. They are
-        # evaluated only after fitting on their two disjoint validation roles.
+        # evaluated after joint masked training or disjoint probability fitting.
         training_tick = getattr(model, "_v8_mean_selection", False)
         if training_tick:
             model.eval()

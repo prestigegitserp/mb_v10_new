@@ -20,6 +20,8 @@ METRICS = (
     ("test_NDCG_testset@10", "NDCG@10"), ("test_NDCG_testset@50", "NDCG@50"),
     ("test_Precision_testset@10", "P@10"), ("test_Recall_testset@10", "R@10"),
     ("test_F1_trainThreshold_macro_user", "F1(user-mean thr.)"),
+    ("test_Probability_NLL", "NLL"), ("test_RankedProbabilityScore", "RPS"),
+    ("test_Brier_multiclass", "Brier"),
     ("train_RMSE", "TRAIN RMSE"), ("train_MAE", "TRAIN MAE"),
     ("val_RMSE", "VAL RMSE"), ("val_MAE", "VAL MAE"), ("train_wall_sec", "train sec"),
 )
@@ -138,7 +140,8 @@ def write_benchmark_gaps(root, runs, table, protocol, *, refit_coverage=None):
         gaps['gap_to_published_RMSE'] = gaps['RMSE mean'] - gaps.published_AEMC_RMSE
         gaps['protocol'] = protocol
         gaps['reference_protocol'] = 'aemc-paper'
-        gaps['matches_reference_split_protocol'] = protocol == 'aemc-paper'
+        gaps['matches_reference_split_protocol'] = protocol.removesuffix('+refit') == 'aemc-paper'
+        gaps['matches_reference_training_roles'] = protocol == 'aemc-paper' and not refit_coverage
         gaps['published_split_count'] = 20
         gaps['phase'] = 'refit' if refit_coverage else 'primary'
         if refit_coverage:
@@ -172,7 +175,7 @@ def build(root, runs, protocol="common", *, coverage=None):
             if used:
                 name = frame.loc[frame._label != method, "_label"].iloc[0][len(method):].strip(" ()")
                 variant_use[method] = f"{name} in {used}/{frame.split_seed.nunique()} splits"
-    available = [(c, label) for c, label in METRICS if c in runs.columns]
+    available = [(c, label) for c, label in METRICS if c in runs and runs[c].notna().any()]
     numeric = [c for c, _ in available]
     outer = runs.groupby(["dataset", "method", "split_seed"])[numeric].mean().reset_index()
     rows = []

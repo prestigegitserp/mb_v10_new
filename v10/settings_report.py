@@ -50,7 +50,8 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "full_history_weight", "loo_reconstruction_weight", "loo_query_cap", "readout_mode",
                 "adaptive_view_readout", "support_readout_strength", "checkpoint_response_fit",
                 "history_signal", "quadratic_history", "conditional_response", "spectral_response", "spectral_rank",
-                "probability_fit")
+                "spectral_neighbors", "spectral_exposure", "spectral_curvature", "spectral_degree_penalty", "spectral_ridge", "joint_spectral_weight",
+                "probability_fit", "joint_probability_weight", "joint_probability_cap", "ordinal_law")
 
 
 def collect(base, args):
