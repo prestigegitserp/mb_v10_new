@@ -97,3 +97,19 @@ def test_core_ablation_set_is_compact_and_full_set_is_available(tmp_path):
             method,name=tag.split('__',1)
             assert name in search.CORE_ABLATIONS[method]
         assert {tag.split('__')[0] for tag,_ in core}>={f'Method{i}' for i in range(1,8)}
+
+
+def test_spectral_features_are_removed_from_geometry_and_statistics_controls(tmp_path):
+    from v10 import search
+
+    context,engine,args = _installed_base(tmp_path, 'Method7')
+    with context as (_, pub):
+        base = engine.make_base(pub, args, 'ml-1m')
+        m = base.v8.models['Method7']
+        m.conditional_response = m.spectral_response = True
+        variants = {tag: cfg.v8.models['Method7'].validate() for tag,cfg in search.ablations(base)}
+    assert variants['Method7__full'].spectral_response
+    assert not variants['Method7__statistics_only'].spectral_response
+    assert not variants['Method7__geometry_only'].conditional_response
+    assert not variants['Method7__no_spectral_response'].spectral_response
+    assert variants['Method7__no_spectral_response'].conditional_response

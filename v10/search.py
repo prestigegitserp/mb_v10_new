@@ -501,7 +501,7 @@ def ablations(base):
                     "degree_only_reference": dict(conditional_reference=False),
                     "fixed_radii": dict(radius_enabled=False),
                     "no_decoder_coupling": dict(decoder_coupling=False)},
-        "Method7": {"statistics_only":dict(identity_history=False), "nll_only_shape":dict(probability_rps_weight=0.), "no_ensemble_mean_loss":dict(ensemble_mean_weight=0.), "one_mean_member": dict(ensemble_members=1),
+        "Method7": {"statistics_only":dict(identity_history=False, spectral_response=False), "nll_only_shape":dict(probability_rps_weight=0.), "no_ensemble_mean_loss":dict(ensemble_mean_weight=0.), "one_mean_member": dict(ensemble_members=1),
                     "restricted_shape": dict(shape_full=False),
                     "fixed_radii": dict(radius_enabled=False)},
     }
@@ -549,7 +549,7 @@ def ablations(base):
         if method!='Method7':changes[method]['no_mechanism_auxiliary']=dict(mechanism_auxiliary_weight=0.)
         if method=='Method7' and base.v8.models[method].autorec_context:
             # The AR variant needs identity codes; removing them removes the AR context too.
-            changes[method]['statistics_only']=dict(identity_history=False,autorec_context=False)
+            changes[method]['statistics_only']=dict(identity_history=False,autorec_context=False,spectral_response=False)
             changes[method]['no_autorec_context']=dict(autorec_context=False)
         if base.v8.models[method].readout_mode=='residual':
             changes[method]['no_geometric_residual']=dict(readout_weight=0.)
@@ -576,7 +576,8 @@ def ablations(base):
             if tag!='full' and vars(cfg.v8.models[method])==vars(base.v8.models[method]):continue
             result.append((method+"__"+tag, cfg))
         current=base.v8.models[method]
-        for tag,overrides in (("geometry_only",dict(readout_mode="geometric")),
+        for tag,overrides in (("geometry_only",dict(readout_mode="geometric", conditional_response=False,
+                                                  spectral_response=False)),
                               ("decoder_only_null",dict(readout_mode="decoder")),
                               ("fixed_readout_gate",dict(readout_mode="coupled",readout_count_adaptive=False)),
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
