@@ -502,7 +502,7 @@ def ablations(base):
                     "fixed_radii": dict(radius_enabled=False),
                     "no_decoder_coupling": dict(decoder_coupling=False)},
         "Method7": {"statistics_only":dict(identity_history=False, spectral_response=False,
-                                            spectral_neighbors=False, joint_spectral_weight=0.),
+                                            spectral_neighbors=False, joint_spectral_weight=0., spectral_innovation_weight=0.),
                     "nll_only_shape":dict(probability_rps_weight=0.), "no_ensemble_mean_loss":dict(ensemble_mean_weight=0.), "one_mean_member": dict(ensemble_members=1),
                     "restricted_shape": dict(shape_full=False),
                     "fixed_radii": dict(radius_enabled=False)},
@@ -517,6 +517,7 @@ def ablations(base):
         'Method7':{'full_bootstrap_variance':dict(ensemble_bootstrap_temperature=1.)}}
     for method in changes:
         changes[method].update(additions[method])
+        model = base.v8.models[method]
         if base.v8.models[method].support_readout_strength:
             changes[method]['no_support_readout'] = dict(support_readout_strength=0.)
         if base.v8.models[method].adaptive_view_readout:
@@ -527,21 +528,29 @@ def ablations(base):
             changes[method]['raw_checkpoint_selection'] = dict(checkpoint_response_fit=False)
         if base.v8.models[method].quadratic_history:
             changes[method]['linear_rating_history'] = dict(quadratic_history=False)
-        if base.v8.models[method].conditional_response:
-            changes[method]['no_conditional_response'] = dict(conditional_response=False, spectral_neighbors=False,
-                spectral_response=bool(base.v8.models[method].joint_spectral_weight))
+        if model.conditional_response:
+            changes[method]['no_conditional_response'] = dict(conditional_response=False,
+                spectral_neighbors=bool(model.spectral_neighbors and model.spectral_innovation_weight),
+                spectral_response=bool(model.joint_spectral_weight or model.spectral_innovation_weight))
         if base.v8.models[method].spectral_response:
             changes[method]['no_spectral_response'] = dict(spectral_response=False, spectral_neighbors=False,
-                                                           joint_spectral_weight=0.)
+                                                           joint_spectral_weight=0., spectral_innovation_weight=0.)
         if base.v8.models[method].spectral_neighbors:
             changes[method]['no_local_spectral'] = dict(spectral_neighbors=False)
         if base.v8.models[method].joint_probability_weight:
             changes[method]['no_joint_probability'] = dict(joint_probability_weight=0.)
         if base.v8.models[method].joint_spectral_weight:
             changes[method]['no_joint_spectral'] = dict(joint_spectral_weight=0.)
+        if model.spectral_innovation_weight:
+            changes[method]['fixed_innovation_gate'] = dict(learned_innovation_gate=False)
+            changes[method]['no_spectral_innovation'] = dict(spectral_innovation_weight=0.,
+                spectral_response=model.conditional_response,
+                spectral_neighbors=model.conditional_response and model.spectral_neighbors)
+            if model.innovation_proposal_weight:
+                changes[method]['no_innovation_proposal_loss'] = dict(innovation_proposal_weight=0.)
         changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False,
                                                          conditional_response=False, spectral_response=False,
-                                                         spectral_neighbors=False, joint_spectral_weight=0.)
+                                                         spectral_neighbors=False, joint_spectral_weight=0., spectral_innovation_weight=0.)
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)
             changes[method]['no_geometry_calibration']=dict(calibrate_geometry=False)
@@ -561,7 +570,7 @@ def ablations(base):
         if method=='Method7' and base.v8.models[method].autorec_context:
             # The AR variant needs identity codes; removing them removes the AR context too.
             changes[method]['statistics_only']=dict(identity_history=False,autorec_context=False,spectral_response=False,
-                                                    spectral_neighbors=False,joint_spectral_weight=0.)
+                                                    spectral_neighbors=False,joint_spectral_weight=0.,spectral_innovation_weight=0.)
             changes[method]['no_autorec_context']=dict(autorec_context=False)
         if base.v8.models[method].readout_mode=='residual':
             changes[method]['no_geometric_residual']=dict(readout_weight=0.)
@@ -579,6 +588,8 @@ def ablations(base):
             cfg.methods = (method,)
             for key, value in values.items():
                 setattr(cfg.v8.models[method], key, value)
+            if not cfg.v8.models[method].spectral_innovation_weight:
+                cfg.v8.models[method].innovation_proposal_weight = 0.
             # Cutting a parent representation also removes its dependent readout;
             # disclose the resulting config in the ablation provenance table.
             if (method=="Method7" and not cfg.v8.models[method].identity_history) or (method=="Method3" and not cfg.v8.models[method].context_radius):
@@ -590,7 +601,7 @@ def ablations(base):
         current=base.v8.models[method]
         for tag,overrides in (("geometry_only",dict(readout_mode="geometric", conditional_response=False,
                                                   spectral_response=False, spectral_neighbors=False,
-                                                  joint_spectral_weight=0.)),
+                                                  joint_spectral_weight=0., spectral_innovation_weight=0., innovation_proposal_weight=0.)),
                               ("decoder_only_null",dict(readout_mode="decoder")),
                               ("fixed_readout_gate",dict(readout_mode="coupled",readout_count_adaptive=False)),
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
@@ -615,7 +626,8 @@ def ablations(base):
                   if tag.split("__", 1)[1] in (*keep.get(tag.split("__", 1)[0], ()),
                                               'equal_decoder_views', 'no_leave_one_out', 'raw_checkpoint_selection',
                                               'linear_rating_history', 'no_conditional_response', 'no_spectral_response',
-                                              'no_local_spectral', 'no_joint_probability', 'no_joint_spectral')]
+                                              'no_local_spectral', 'no_joint_probability', 'no_joint_spectral',
+                                              'fixed_innovation_gate', 'no_spectral_innovation', 'no_innovation_proposal_loss')]
     return result
 
 

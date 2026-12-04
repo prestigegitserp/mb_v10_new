@@ -187,10 +187,15 @@ class ModelConfig:
     calibrate_geometry: bool = True
     checkpoint_response_fit: bool = False
     conditional_response: bool = False
+    nested_response_validation: bool = False
     spectral_response: bool = False
     spectral_rank: int = 96
     spectral_neighbors: bool = False
     joint_spectral_weight: float = 0.
+    spectral_innovation_weight: float = 0.
+    spectral_innovation_folds: int = 5
+    learned_innovation_gate: bool = True
+    innovation_proposal_weight: float = 0.
     spectral_exposure: float = .5
     spectral_curvature: float = 0.
     spectral_degree_penalty: float = 0.
@@ -246,7 +251,8 @@ class ModelConfig:
         flags.update({"readout_count_adaptive", "probability_fit", "wide_context_readout",
                       "adaptive_readout", "calibrate_geometry", "continuous_response", "gradient_diagnostics",
                       "autorec_context", "adaptive_view_readout", "checkpoint_response_fit", "quadratic_history",
-                      "conditional_response", "spectral_response", "spectral_neighbors"})
+                      "conditional_response", "nested_response_validation", "spectral_response", "spectral_neighbors",
+                      "learned_innovation_gate"})
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
@@ -279,15 +285,22 @@ class ModelConfig:
             raise ValueError('Leave-one-out reconstruction requires Method7 with centered history and a wide decoder')
         if self.checkpoint_response_fit and not self.response_shrinkage:
             raise ValueError('Calibrated checkpoint selection requires response fitting')
-        if self.spectral_response and not (self.conditional_response or self.joint_spectral_weight):
+        if self.spectral_response and not (self.conditional_response or self.joint_spectral_weight or self.spectral_innovation_weight):
             raise ValueError('Spectral response needs a conditional head or a training gate')
-        if self.spectral_neighbors and not (self.spectral_response and self.conditional_response):
-            raise ValueError('Neighborhood correction requires a spectral conditional head')
+        if self.spectral_neighbors and not (self.spectral_response and (self.conditional_response or self.spectral_innovation_weight)):
+            raise ValueError('Neighborhood correction requires a spectral conditional or innovation head')
         if not 0 <= self.joint_spectral_weight <= 1 or (self.joint_spectral_weight and
                 (self.method != 'Method7' or not self.spectral_response)):
             raise ValueError('The spectral training weight requires spectral response in Method7 and lies in [0,1]')
         if not isinstance(self.spectral_rank, int) or self.spectral_rank < 1:
             raise ValueError('Spectral response rank must be a positive integer')
+        if not 0 <= self.spectral_innovation_weight <= 1 or (self.spectral_innovation_weight and
+                (self.method != 'Method7' or not self.spectral_response or self.joint_spectral_weight)):
+            raise ValueError('Innovation requires Method7 with spectral response and no legacy spectral training gate')
+        if not isinstance(self.spectral_innovation_folds, int) or not 2 <= self.spectral_innovation_folds <= 10:
+            raise ValueError('Spectral innovation uses between two and ten folds')
+        if not 0 <= self.innovation_proposal_weight < 1 or (self.innovation_proposal_weight and not self.spectral_innovation_weight):
+            raise ValueError('The proposal loss requires spectral innovation and a weight in [0,1)')
         if min(self.spectral_exposure, self.spectral_curvature, self.spectral_degree_penalty) < 0 or self.spectral_ridge <= 0:
             raise ValueError('Invalid spectral feature or shrinkage weights')
         if not 0 <= self.joint_probability_weight < 1:

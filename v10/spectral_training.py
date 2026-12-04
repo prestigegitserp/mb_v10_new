@@ -8,26 +8,59 @@ import torch
 from .spectral_response import SpectralResponse
 
 
-@torch.no_grad()
-def out_of_fold_views(data, config, inverse):
-    device = data.train_users.device
+def fold_membership(inverse, num_folds=5):
     groups = int(inverse.max())+1
-    folds = min(5, groups)
+    folds = min(num_folds, groups)
     if folds < 2:
         raise ValueError('Spectral training needs at least two distinct TRAIN pairs')
     keys = torch.randperm(groups, generator=torch.Generator().manual_seed(50821)) % folds
-    membership = keys[inverse.cpu()]
-    views = torch.empty((len(membership), 2), dtype=data.train_ratings_raw.dtype)
+    return keys[inverse.cpu()]
+
+
+class FoldAlignedSampler:
+    """Mask exactly the same TRAIN fold as the fixed side information."""
+
+    def __init__(self, inverse, num_folds):
+        self.membership = fold_membership(inverse, num_folds)
+        self.n_folds = int(self.membership.max())+1
+        self.device_membership = self.membership.to(inverse.device)
+        self.fractions = torch.bincount(self.membership).float().div(len(self.membership)).tolist()
+
+    def sample(self, step):
+        fold = step % self.n_folds
+        query = self.device_membership == fold
+        return ~query, query, self.fractions[fold]
+
+
+def innovation_views(model, data, users, items, width):
+    means = model(users, items, width)
+    residuals = (model.local(data, users, items, width) if model.neighbors
+                 else (torch.zeros_like(means[0]), torch.zeros_like(means[1])))
+    return torch.stack((*means, *residuals), -1)
+
+
+@torch.no_grad()
+def out_of_fold_views(data, config, inverse, *, membership=None):
+    device = data.train_users.device
+    membership = fold_membership(inverse) if membership is None else membership
+    folds = int(membership.max())+1
+    innovation = bool(config.spectral_innovation_weight)
+    views = torch.empty((len(membership), 4 if innovation else 2), dtype=data.train_ratings_raw.dtype)
     users, items, ratings = (getattr(data, 'train_'+name).detach().cpu()
                              for name in ('users', 'items', 'ratings_raw'))
     width = data.rating_max-data.rating_min
-    local = replace(config, spectral_neighbors=False)
+    local = config if innovation else replace(config, spectral_neighbors=False)
     for fold in range(folds):
+        if innovation:
+            print(f'[Spectral innovation] fitting TRAIN complement {fold+1}/{folds}', flush=True)
         held = membership == fold
         fit = SimpleNamespace(num_users=data.num_users, num_items=data.num_items,
                               rating_min=data.rating_min, rating_max=data.rating_max,
                               train_users=users[~held], train_items=items[~held], train_ratings_raw=ratings[~held])
         model = SpectralResponse(data.num_users, data.num_items, local)
         model.fit(fit)
-        views[held] = torch.stack(model(users[held], items[held], width), -1)
+        if innovation:
+            views[held] = innovation_views(model, fit, users[held], items[held], width)
+        else:
+            views[held] = torch.stack(model(users[held], items[held], width), -1)
     return views.to(device)

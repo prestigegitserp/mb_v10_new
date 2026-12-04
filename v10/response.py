@@ -42,6 +42,11 @@ def fit_response(model,data):
     if not len(u):raise ValueError('Empty response-selection population')
     batches = [(u[s:s+model.cfg.batch_size], i[s:s+model.cfg.batch_size])
                for s in range(0, len(u), model.cfg.batch_size)]
+    if convex_only and model.cfg.spectral_innovation_weight:
+        from .spectral_training import innovation_views
+        inputs = [dict(spectral_prior=innovation_views(model.spectral, data, bu, bi, model.width)) for bu, bi in batches]
+    else:
+        inputs = [{} for _ in batches]
     b = torch.cat([baseline(model, h, bu, bi).double().cpu() for bu, bi in batches])
     y = target.double().cpu()
     if not torch.isfinite(b).all() or not torch.isfinite(y).all():
@@ -50,7 +55,8 @@ def fit_response(model,data):
     raw_mse=None
     for q in geometry:
         model.geometry_scale.fill_(q)
-        raw = torch.cat([model.predict(h, state, bu, bi)[0].double().cpu() for bu, bi in batches])
+        raw = torch.cat([model.predict(h, state, bu, bi, **extra)[0].double().cpu()
+                         for (bu, bi), extra in zip(batches, inputs, strict=True)])
         if not torch.isfinite(raw).all():
             raise FloatingPointError('Nonfinite response-selection population')
         if q==1.:raw_mse=float((raw-y).square().mean())

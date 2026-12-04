@@ -213,9 +213,15 @@ def _train_mean(pub, model, data, trace):
     rng = torch.Generator().manual_seed(model.model_seed+48611)
     sampler=MaskSampler(data,cfg.mask_fraction,rng,cfg.mask_fraction_jitter)
     spectral_prior = None
-    if cfg.joint_spectral_weight:
-        from .spectral_training import out_of_fold_views
-        spectral_prior = out_of_fold_views(data, cfg, sampler.inverse)
+    aligned_sampler = None
+    oof_folds = 0
+    if cfg.joint_spectral_weight or cfg.spectral_innovation_weight:
+        from .spectral_training import FoldAlignedSampler, out_of_fold_views
+        if cfg.spectral_innovation_weight:
+            aligned_sampler = FoldAlignedSampler(sampler.inverse, cfg.spectral_innovation_folds)
+        membership = aligned_sampler.membership if aligned_sampler is not None else None
+        oof_folds = aligned_sampler.n_folds if aligned_sampler is not None else min(5, sampler.size)
+        spectral_prior = out_of_fold_views(data, cfg, sampler.inverse, membership=membership)
         if recovery.payload is None:
             model.spectral.fit(data)
     fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
@@ -254,7 +260,11 @@ def _train_mean(pub, model, data, trace):
         records = []
         for _ in range(cfg.steps_per_epoch):
             model.train()
-            include, query = sampler.sample()
+            if aligned_sampler is None:
+                include, query = sampler.sample()
+                masked_fraction = sampler.last_fraction
+            else:
+                include, query, masked_fraction = aligned_sampler.sample(step_count)
             h = model.history(include)
             state = model.prepare(h)
             u, i, y = data.train_users[query], data.train_items[query], data.train_ratings_raw[query]
@@ -335,11 +345,11 @@ def _train_mean(pub, model, data, trace):
             records.append(dict(loss=loss, auxiliary_gradient_scale=aux_scale,
                                 gradient_conflict=conflict, **parts))
             trace.append(epoch=epoch,optimizer_step=step_count,prediction_targets_seen=target_count,
-                context_pairs=len(h.y),query_pairs=len(y),mask_probability=sampler.last_fraction,
+                context_pairs=len(h.y),query_pairs=len(y),mask_probability=masked_fraction,
                 full_observed_targets_seen=full_target_count,full_history_weight=cfg.full_history_weight,
                 leave_one_out_targets_seen=loo_target_count,
                 probability_targets_seen=probability_target_count,
-                spectral_oof_folds=min(5, sampler.size) if spectral_prior is not None else 0,
+                spectral_oof_folds=oof_folds,
                 gradient_norm_before_clip=grad_norm,**records[-1])
         if epoch == 1 or epoch % cfg.eval_every == 0 or epoch == cfg.max_epochs:
             model.eval()
@@ -395,6 +405,8 @@ def _train_mean(pub, model, data, trace):
     model.load_state_dict(best_state)
     model.eval()
     objective = 'masked query MSE'
+    if cfg.innovation_proposal_weight:
+        objective += ' with auxiliary neural proposal MSE'
     if cfg.joint_probability_weight and cfg.prediction_weight:
         objective += ' and probabilistic score'
     if loo_history is not None:
@@ -410,7 +422,7 @@ def _train_mean(pub, model, data, trace):
                 full_observed_targets_seen=full_target_count,
                 leave_one_out_targets_seen=loo_target_count,
                 probability_targets_seen=probability_target_count,
-                spectral_oof_folds=min(5, sampler.size) if spectral_prior is not None else 0,
+                spectral_oof_folds=oof_folds, spectral_mask_aligned=aligned_sampler is not None,
                 objective=objective,
                 bias_warmup_steps=cfg.warmup_steps,
                 radius_block_updates=radius_updates,

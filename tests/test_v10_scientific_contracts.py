@@ -186,6 +186,48 @@ def test_spectral_training_excludes_both_copies_of_each_query():
     assert (expected-changed).abs().max() > 1e-4
 
 
+def test_innovation_prior_uses_the_exact_same_context_as_the_neural_mask():
+    from v10.spectral_training import FoldAlignedSampler, out_of_fold_views
+
+    torch.set_num_threads(1)
+    data = tiny_data()
+    _, inverse = (data.train_users*data.num_items+data.train_items).unique(return_inverse=True)
+    cfg = small('Method7', spectral_response=True, spectral_neighbors=True, spectral_rank=6,
+                spectral_innovation_weight=.8)
+    sampler = FoldAlignedSampler(inverse, cfg.spectral_innovation_folds)
+    include, targets, fraction = sampler.sample(0)
+    assert torch.equal(targets, sampler.membership == 0) and torch.equal(include, ~targets)
+    assert fraction == pytest.approx(float(targets.float().mean()))
+    before = out_of_fold_views(data, cfg, inverse, membership=sampler.membership)
+    data.train_ratings_raw[targets] = 5.
+    after = out_of_fold_views(data, cfg, inverse, membership=sampler.membership)
+    assert before.shape == (len(inverse), 4)
+    torch.testing.assert_close(before[targets], after[targets], atol=0., rtol=0.)
+    assert (before[include]-after[include]).abs().max() > 1e-4
+
+
+@pytest.mark.parametrize('joint_probability', [0., .08])
+def test_innovation_training_keeps_the_test_labels_out_and_learns_the_gate(joint_probability):
+    torch.set_num_threads(1)
+    data = validation_roles(tiny_data(), StudyConfig())
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small('Method7', spectral_response=True, spectral_neighbors=True, spectral_rank=6,
+                spectral_innovation_weight=.8, full_history_weight=0.,
+                innovation_proposal_weight=.25,
+                joint_probability_weight=joint_probability, ordinal_law='interval').validate()
+    model = instantiate(data, cfg, 26)
+    result = train_v8(training_pub(), model, data, cfg, None)
+    assert result['spectral_mask_aligned'] and result['spectral_oof_folds'] == 5
+    assert result['history'][-1]['L_innovation_proposal'] > 0.
+    assert model.innovation.gate[-1].weight.abs().sum() > 0.
+    u, i = data.val_users, data.val_items
+    point = model.predict_raw_pairs(data, u, i)
+    assert torch.isfinite(point).all() and point.min() >= 1 and point.max() <= 5
+    if joint_probability:
+        law = model.distribution(data, u, i)
+        torch.testing.assert_close(law['probabilities'] @ law['levels'], point)
+
+
 @pytest.mark.parametrize('continuous', [False, True])
 def test_joint_probability_updates_mean_and_shape_without_test(continuous):
     torch.set_num_threads(1)

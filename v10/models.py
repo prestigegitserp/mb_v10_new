@@ -1191,6 +1191,9 @@ class Method7(BaseModel):
             nn.init.zeros_(head[-1].bias)
         self.shape_heads.requires_grad_(bool(cfg.joint_probability_weight))
         self.register_buffer("shape_fitted", torch.tensor(False))
+        if cfg.spectral_innovation_weight:
+            from .innovation import SpectralInnovation
+            self.innovation = SpectralInnovation(learned=cfg.learned_innovation_gate)
 
     def prepare(self,h):
         identity=None
@@ -1223,6 +1226,18 @@ class Method7(BaseModel):
                 strength = self.cfg.joint_spectral_weight*torch.sigmoid(g[2]+g[3]*si)
                 means = torch.lerp(means, anchor, strength)
                 details['joint_spectral_gate'] = strength
+        if self.cfg.spectral_innovation_weight:
+            if self.training and self.cfg.innovation_proposal_weight:
+                details['innovation_proposal_means'] = means.clamp(self.lo, self.hi)
+            if spectral_prior is None:
+                from .spectral_training import innovation_views
+                if not bool(self.spectral.fitted):
+                    raise RuntimeError('Innovation needs the fitted TRAIN spectral reference')
+                spectral_prior = innovation_views(self.spectral, self._data, u, i, self.width)
+            means, strength = self.innovation(means, spectral_prior, h, u, i, width=self.width,
+                                               midpoint=self.mid, strength=self.cfg.spectral_innovation_weight)
+            details['innovation_gate'] = strength
+            details['spectral_innovation_evidence'] = spectral_prior
         if bool(self.response_fitted):
             from .response import baseline
             base = baseline(self,h,u,i)
@@ -1245,12 +1260,12 @@ class Method7(BaseModel):
         h,state=self.eval_state()
         return self.predict(h,state,u,i)[0]
 
-    def predict(self, h, s, u, i):
-        means, details = self.member_predictions(h, s, u, i, diagnostics=True)
+    def predict(self, h, s, u, i, *, spectral_prior=None):
+        means, details = self.member_predictions(h, s, u, i, diagnostics=True, spectral_prior=spectral_prior)
         return means.mean(0), {"member_mean_disagreement": means.var(0, unbiased=False), **details}
 
     def loss_for_targets(self, h, s, u, i, y, *, spectral_prior=None):
-        means = self.member_predictions(h, s, u, i, spectral_prior=spectral_prior)
+        means, details = self.member_predictions(h, s, u, i, diagnostics=True, spectral_prior=spectral_prior)
         # Deterministic bootstrap weights keep the MSE members distinct without
         # dropping an entire user's history. Joint training also scores the mixture.
         pair = u*self.ni+i
@@ -1264,14 +1279,21 @@ class Method7(BaseModel):
             weights.append((-uniform.log()).float().pow(self.cfg.ensemble_bootstrap_temperature))
         weight = torch.stack(weights)
         weight = weight/weight.mean(-1, keepdim=True).clamp_min(1e-5)
-        individual=(weight*((means-y[None])/self.width).square()).mean()
-        ensemble=((means.mean(0)-y)/self.width).square().mean()
-        lp=(1-self.cfg.ensemble_mean_weight)*individual+self.cfg.ensemble_mean_weight*ensemble
-        probability_parts = {}
+        def mean_loss(estimates):
+            individual = (weight*((estimates-y[None])/self.width).square()).mean()
+            ensemble = ((estimates.mean(0)-y)/self.width).square().mean()
+            return (1-self.cfg.ensemble_mean_weight)*individual+self.cfg.ensemble_mean_weight*ensemble
+
+        lp = mean_loss(means)
+        objective_parts = {}
+        if 'innovation_proposal_means' in details:
+            proposal = mean_loss(details['innovation_proposal_means'])
+            lp = torch.lerp(lp, proposal, self.cfg.innovation_proposal_weight)
+            objective_parts['L_innovation_proposal'] = float(proposal.detach())
         if self.cfg.joint_probability_weight:
             score, count = self._joint_probability_loss(h, s, means, u, i, y)
             lp = torch.lerp(lp, score, self.cfg.joint_probability_weight)
-            probability_parts = dict(L_joint_probability=float(score.detach()), probability_query_pairs=count)
+            objective_parts.update(L_joint_probability=float(score.detach()), probability_query_pairs=count)
         aux = y.new_zeros(())
         n = max(1, self._data.train_users.numel())
         for member in self.members:
@@ -1279,7 +1301,7 @@ class Method7(BaseModel):
                   +member.bias.item.weight.square().sum())/n/len(means)
         ensemble_bias=float(aux.detach())
         aux = aux+self.common_prior(s)
-        return lp, aux, {**self._last_prior_terms, **probability_parts,"L_ensemble_bias":ensemble_bias,"L_pred": float(lp.detach()), "L_auxiliary": float(aux.detach()),
+        return lp, aux, {**self._last_prior_terms, **objective_parts,"L_ensemble_bias":ensemble_bias,"L_pred": float(lp.detach()), "L_auxiliary": float(aux.detach()),
                          "masked_target_RMSE": float((means.mean(0)-y).square().mean().detach().sqrt())}
 
     def _shape_features(self, h, state, mean, u, i, *, joint=False):

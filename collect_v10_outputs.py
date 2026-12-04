@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
-VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6')
+VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7')
 RESULT_FILES = (
     "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
     "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",

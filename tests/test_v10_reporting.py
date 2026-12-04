@@ -120,3 +120,25 @@ def test_spectral_features_are_removed_from_geometry_and_statistics_controls(tmp
     assert not variants['Method7__no_joint_probability'].joint_probability_weight
     assert not variants['Method7__no_joint_spectral'].joint_spectral_weight
     assert variants['Method7__no_joint_spectral'].spectral_neighbors
+
+
+def test_innovation_ablations_keep_only_the_intended_pathways(tmp_path):
+    from v10 import search
+
+    context, engine, args = _installed_base(tmp_path, 'Method7')
+    with context as (_, pub):
+        base = engine.make_base(pub, args, 'ml-1m')
+        m = base.v8.models['Method7']
+        m.conditional_response = m.spectral_response = m.spectral_neighbors = True
+        m.spectral_innovation_weight = .8
+        m.innovation_proposal_weight = .22
+        variants = {tag: cfg.v8.models['Method7'].validate() for tag, cfg in search.ablations(base)}
+    assert variants['Method7__fixed_innovation_gate'].spectral_innovation_weight == .8
+    assert not variants['Method7__fixed_innovation_gate'].learned_innovation_gate
+    assert variants['Method7__no_conditional_response'].spectral_neighbors
+    assert not variants['Method7__no_conditional_response'].conditional_response
+    assert variants['Method7__no_spectral_innovation'].spectral_neighbors
+    assert not variants['Method7__no_spectral_innovation'].spectral_innovation_weight
+    assert not variants['Method7__geometry_only'].spectral_innovation_weight
+    assert not variants['Method7__geometry_only'].innovation_proposal_weight
+    assert not variants['Method7__no_innovation_proposal_loss'].innovation_proposal_weight

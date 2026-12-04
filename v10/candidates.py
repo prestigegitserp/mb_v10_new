@@ -30,6 +30,15 @@ def archived_model(original, control):
     return ModelConfig(method=original.method, **values)
 
 
+def local_spectral_options(dataset):
+    local = dict(conditional_response=True, spectral_response=True, spectral_neighbors=True,
+                 spectral_rank=192 if dataset == 'ml-1m' else 64)
+    if dataset == 'ml-100k':
+        local.update(spectral_exposure=.75, spectral_curvature=.5,
+                     spectral_ridge=1.25, spectral_degree_penalty=.25)
+    return local
+
+
 def audited_trials(dataset, anchor):
     """Keep the old validation winner and test a few named changes around it."""
     method = anchor.method
@@ -38,13 +47,13 @@ def audited_trials(dataset, anchor):
     quadratic = ('quadratic_history', dict(quadratic_history=True))
     conditional = ('conditional_response', dict(conditional_response=True))
     spectral = ('spectral_response', dict(conditional_response=True, spectral_response=True))
-    local = dict(**spectral[1], spectral_neighbors=True,
-                 spectral_rank=192 if dataset == 'ml-1m' else 64)
-    if dataset == 'ml-100k':
-        local.update(spectral_exposure=.75, spectral_curvature=.5,
-                     spectral_ridge=1.25, spectral_degree_penalty=.25)
+    local = local_spectral_options(dataset)
     probability = dict(ordinal_law='interval', joint_probability_weight=.08)
     jointly_trained = dict(**local, **probability, joint_spectral_weight=.55)
+    innovation = dict(local, conditional_response=False, spectral_innovation_weight=.8,
+                      full_history_weight=0., loo_reconstruction_weight=0.)
+    calibrated_innovation = dict(innovation, conditional_response=True, nested_response_validation=True)
+    supervised_innovation = dict(calibrated_innovation, innovation_proposal_weight=.22 if dataset == 'ml-1m' else .35)
     quadratic_conditional = ('quadratic_conditional', dict(quadratic_history=True, conditional_response=True))
     view_gate = ('adaptive_decoder_views', dict(adaptive_view_readout=True))
     centered = dict(history_signal='centered', full_history_weight=0.,
@@ -91,6 +100,10 @@ def audited_trials(dataset, anchor):
                         ('no_transport_support', dict(transport_enabled=False, support_readout_strength=.20)),
                         decoder],
             'Method7': [('local_spectral_response', local),
+                        ('supervised_innovation', supervised_innovation),
+                        ('fold_aligned_innovation', innovation),
+                        ('calibrated_innovation', calibrated_innovation),
+                        ('probabilistic_innovation', dict(**innovation, **probability)),
                         ('local_joint_probability', dict(**local, **probability)),
                         ('joint_spectral_probability', jointly_trained),
                         spectral, conditional, support, decoder,
@@ -121,6 +134,10 @@ def audited_trials(dataset, anchor):
                         ('prediction_emphasis', dict(prediction_weight=.75, mechanism_auxiliary_weight=.25)),
                         ('no_transport', dict(transport_enabled=False))],
             'Method7': [('local_spectral_response', dict(**quadratic[1], **local)),
+                        ('supervised_innovation', dict(**quadratic[1], **supervised_innovation)),
+                        ('fold_aligned_innovation', dict(**quadratic[1], **innovation)),
+                        ('calibrated_innovation', dict(**quadratic[1], **calibrated_innovation)),
+                        ('probabilistic_innovation', dict(**quadratic[1], **innovation, **probability)),
                         ('local_joint_probability', dict(**quadratic[1], **local, **probability)),
                         ('joint_spectral_probability', dict(**quadratic[1], **jointly_trained)),
                         quadratic, quadratic_conditional, conditional, support, view_gate, ('centered_masked_control', centered),

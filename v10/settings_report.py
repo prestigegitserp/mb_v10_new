@@ -49,8 +49,9 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "auxiliary_weight", "consistency_weight", "ensemble_mean_weight", "collaborative_l2",
                 "full_history_weight", "loo_reconstruction_weight", "loo_query_cap", "readout_mode",
                 "adaptive_view_readout", "support_readout_strength", "checkpoint_response_fit",
-                "history_signal", "quadratic_history", "conditional_response", "spectral_response", "spectral_rank",
+                "history_signal", "quadratic_history", "conditional_response", "nested_response_validation", "spectral_response", "spectral_rank",
                 "spectral_neighbors", "spectral_exposure", "spectral_curvature", "spectral_degree_penalty", "spectral_ridge", "joint_spectral_weight",
+                "spectral_innovation_weight", "spectral_innovation_folds", "learned_innovation_gate", "innovation_proposal_weight",
                 "probability_fit", "joint_probability_weight", "joint_probability_cap", "ordinal_law")
 
 
