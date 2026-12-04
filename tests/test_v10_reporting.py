@@ -60,6 +60,18 @@ def test_ml1m_method6_search_crosses_loss_and_transport(tmp_path):
     assert {(True, 1., .25), (False, 1., .25), (True, .25, .75), (False, .25, .75)} <= cells
 
 
+def test_new_method7_candidates_are_kept_in_the_short_search(tmp_path):
+    from v10.search import build_jobs
+
+    context, engine, args = _installed_base(tmp_path, 'Method7', jobs=6)
+    with context as (_, pub):
+        for dataset, rank in [('ml-100k', 64), ('ml-1m', 192)]:
+            jobs = build_jobs(pub, engine.make_base(pub, args, dataset), (20,))
+            new = [cfg.v8.models['Method7'] for tag, cfg in jobs.items() if tag.startswith('v108_')]
+            assert {model.co_rating_innovation for model in new} == {False, True}
+            assert all(model.spectral_rank == rank and not model.response_shrinkage for model in new)
+
+
 def test_paper_replay_covers_independent_aemc_penalties(tmp_path):
     from v10.search import build_jobs
 

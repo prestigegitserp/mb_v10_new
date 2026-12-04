@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from time import perf_counter
@@ -15,6 +16,7 @@ from .candidates import local_spectral_options
 from .conditional_response import _inputs, _shift, fit_design
 from .config import ModelConfig
 from .history import make_history
+from .protocol import digest_tensors
 from .spectral_response import SpectralResponse
 
 
@@ -45,7 +47,7 @@ def find_archives(dataset, folders):
     return groups
 
 
-def read_role(path, max_pair, *, use_prediction=True):
+def read_role(path, max_pair, *, use_prediction=True, expected_test=None):
     with np.load(path, allow_pickle=False) as archive:
         ids = archive['pair_id']
         values = {'truth': archive['truth']}
@@ -57,6 +59,12 @@ def read_role(path, max_pair, *, use_prediction=True):
         raise ValueError(f'Invalid rating or forecast in {path}')
     if (values['truth'].min() < 1 or values['truth'].max() > 5):
         raise ValueError(f'Ratings out of the MovieLens scale in {path}')
+    if expected_test is not None:
+        ni, pairs, labels = expected_test
+        encoded = torch.from_numpy(ids.astype(np.int64, copy=False))
+        if (digest_tensors(encoded//ni, encoded % ni) != pairs or
+                digest_tensors(torch.from_numpy(values['truth'])) != labels):
+            raise ValueError(f'TEST archive does not match its locked cohort hash at {path}')
     # Deterministic duplicate order. The role match still requires both IDs and ratings.
     order = np.lexsort((values['truth'], ids))
     return {name: torch.from_numpy(np.ascontiguousarray(value[order]))
@@ -134,12 +142,37 @@ def _metric(prediction, truth):
     return float(error.square().mean().sqrt()), float(error.abs().mean())
 
 
-def compare(dataset, groups, out, *, nested=False):
+def _exposure_rows(bank, pairs, truth, scores, keys):
+    u, i = pairs//bank.data.num_items, pairs % bank.data.num_items
+    bands = ('0', '1–4', '5–20', '21–100', '101+')
+    boundaries = torch.tensor([0, 4, 20, 100])
+    histories = [('user', bank.history.user_counts[u]), ('item', bank.history.item_counts[i])]
+    for axis, counts in histories:
+        buckets = torch.bucketize(counts, boundaries)
+        for index, band in enumerate(bands):
+            mask = buckets == index
+            n = int(mask.sum())
+            if n:
+                for view, prediction in scores.items():
+                    rmse, mae = _metric(prediction[mask], truth[mask])
+                    yield dict(**keys, axis=axis, train_ratings=band, view=view,
+                               test_pairs=n, RMSE=rmse, MAE=mae)
+
+
+def _verified_metric(prediction, truth, expected, role):
+    result = _metric(prediction, truth)
+    if any(not math.isclose(actual, locked, rel_tol=0., abs_tol=2.e-6)
+           for actual, locked in zip(result, expected, strict=True)):
+        raise ValueError(f'Archive {role} does not reproduce the locked RMSE and MAE')
+    return result
+
+
+def compare(dataset, groups, out, *, nested=False, strict_base=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     num_users, num_items = DATASET_SHAPES[dataset]
     max_pair = num_users*num_items
-    rows = []
+    rows, exposure = [], []
     for (split, seed), methods in sorted(groups.items()):
         start = perf_counter()
         train, val = None, {}
@@ -162,12 +195,14 @@ def compare(dataset, groups, out, *, nested=False):
         elapsed = perf_counter()-start
         record = dict(dataset=dataset, split_seed=split, model_seed=seed, train_pairs=len(train['pairs']),
                       validation_pairs=len(reference['pairs']), fitted_without_test=True, neural_updates=0,
+                      forecast_origin='base_mean' if strict_base else 'archived', nested_penalty_selection=nested,
                       shared_fit_wall_sec=elapsed, models={name: dict(report, weights=None if fits[name] is None else fits[name].tolist())
                                                          for name, report in reports.items()})
         (out/f'FROZEN_RESPONSE_FIT_{split}_{seed}.json').write_text(json.dumps(record, indent=2)+'\n')
 
         # The archive fit is frozen for every method before any TEST archive is opened.
-        test = {name: read_role(files['test'], max_pair) for name, files in methods.items()}
+        test = {name: read_role(files['test'], max_pair, expected_test=files['signature']) if strict_base
+                else read_role(files['test'], max_pair) for name, files in methods.items()}
         test_reference = next(iter(test.values()))
         _disjoint(train, test_reference, 'TRAIN and TEST')
         _disjoint(reference, test_reference, 'Validation and TEST')
@@ -177,15 +212,38 @@ def compare(dataset, groups, out, *, nested=False):
         test['Spectral-only'] = None
         for name, (x, point, low, high) in _matrices(bank, test, test_reference):
             adjusted = point if fits[name] is None else point+_shift(x.double(), fits[name], low.double(), high.double(), .5)
-            raw_rmse, raw_mae = _metric(point, test_reference['truth'])
-            rmse, mae = _metric(adjusted, test_reference['truth'])
-            rows.append(dict(dataset=dataset, split_seed=split, model_seed=seed, method=name,
+            truth = test_reference['truth']
+            raw_rmse, raw_mae = _metric(point, truth)
+            rmse, mae = _metric(adjusted, truth)
+            clipped_rmse, clipped_mae = _metric(point.clamp(1., 5.), truth)
+            keys = dict(dataset=dataset, split_seed=split, model_seed=seed, method=name,
+                        test_cohort_sha256=test_digest)
+            native_metrics = {}
+            if strict_base and name in methods:
+                files = methods[name]
+                _verified_metric(val[name]['prediction'], reference['truth'], files['validation_metrics'], 'base Validation')
+                _verified_metric(point, truth, files['base_metrics'], 'base TEST')
+                native = point
+                if files['native'] != files['test']:
+                    native_role = read_role(files['native'], max_pair, expected_test=files['signature'])
+                    _match(test_reference, native_role, 'native TEST')
+                    native = native_role['prediction']
+                native_rmse, native_mae = _verified_metric(native, truth, files['native_metrics'], 'native TEST')
+                native_metrics = dict(native_test_RMSE=native_rmse, native_test_MAE=native_mae)
+                scores = dict(base=point, native=native, shared=adjusted)
+                exposure.extend(_exposure_rows(bank, test_reference['pairs'], truth, scores, keys))
+            rows.append(dict(**keys,
                              raw_test_RMSE=raw_rmse, corrected_test_RMSE=rmse, delta_RMSE=rmse-raw_rmse,
                              raw_test_MAE=raw_mae, corrected_test_MAE=mae, delta_MAE=mae-raw_mae,
+                             clip_only_test_RMSE=clipped_rmse, clip_only_test_MAE=clipped_mae,
+                             base_out_of_range_fraction=float(((point < 1.) | (point > 5.)).float().mean()),
+                             shared_minus_clip_RMSE=rmse-clipped_rmse, shared_minus_clip_MAE=mae-clipped_mae,
                              raw_val_RMSE=reports[name].get('raw_val_RMSE'),
                              crossfit_val_RMSE=reports[name].get('crossfit_val_RMSE'),
                              fit_status=reports[name]['status'], test_pairs=len(test_reference['pairs']),
-                             test_cohort_sha256=test_digest))
+                             **native_metrics))
     table = pd.DataFrame(rows)
     table.to_csv(out/'FROZEN_RESPONSE_COMPARISON.csv', index=False)
+    if strict_base:
+        pd.DataFrame(exposure).to_csv(out/'FROZEN_RESPONSE_EXPOSURE.csv', index=False)
     return table

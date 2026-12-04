@@ -52,6 +52,8 @@
       "element_lr_scale": 0.1,
       "lambda_main": 200.0,
       "lambda_element": 200.0,
+      "max_epochs": 1400,
+      "val_patience": 30,
       "lr": 0.001
     },
     "autorec": {

@@ -118,6 +118,8 @@ def build_checklist(root):
         'loss_sensitivity_validation':(root/'lossstudy/loss_coefficient_validation.csv').is_file(),
         'loss_weight_alpha_beta':(root/'lossweights/LOSS_WEIGHT_PROTOCOL.json').is_file(),
         'refit_train_plus_validation':refit['status'] == 'complete',
+        'paired_response_primary':(root/'paired_response/primary/PAIRED_RESPONSE_MANIFEST.json').is_file(),
+        'paired_response_refit':(root/'paired_response/refit/PAIRED_RESPONSE_MANIFEST.json').is_file(),
         'model_optimization':(root/'optimize/OPTIMIZATION_SUMMARY.csv').is_file(),
         'fixed_k_sensitivity':(root/'kstudy/all_fixed_k_locked_runs.csv').is_file(),
         'sparsity':(root/'sparsity/SPARSITY_PROTOCOL.json').is_file(),

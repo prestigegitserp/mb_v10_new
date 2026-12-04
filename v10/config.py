@@ -196,6 +196,8 @@ class ModelConfig:
     spectral_innovation_folds: int = 5
     learned_innovation_gate: bool = True
     innovation_proposal_weight: float = 0.
+    co_rating_innovation: bool = False
+    innovation_anchor_ridge: float = 0.
     spectral_exposure: float = .5
     spectral_curvature: float = 0.
     spectral_degree_penalty: float = 0.
@@ -252,7 +254,7 @@ class ModelConfig:
                       "adaptive_readout", "calibrate_geometry", "continuous_response", "gradient_diagnostics",
                       "autorec_context", "adaptive_view_readout", "checkpoint_response_fit", "quadratic_history",
                       "conditional_response", "nested_response_validation", "spectral_response", "spectral_neighbors",
-                      "learned_innovation_gate"})
+                      "learned_innovation_gate", "co_rating_innovation"})
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
@@ -301,6 +303,9 @@ class ModelConfig:
             raise ValueError('Spectral innovation uses between two and ten folds')
         if not 0 <= self.innovation_proposal_weight < 1 or (self.innovation_proposal_weight and not self.spectral_innovation_weight):
             raise ValueError('The proposal loss requires spectral innovation and a weight in [0,1)')
+        if self.innovation_anchor_ridge < 0 or ((self.co_rating_innovation or self.innovation_anchor_ridge)
+                                                 and not self.spectral_innovation_weight):
+            raise ValueError('TRAIN anchor and co-rating views require spectral innovation')
         if min(self.spectral_exposure, self.spectral_curvature, self.spectral_degree_penalty) < 0 or self.spectral_ridge <= 0:
             raise ValueError('Invalid spectral feature or shrinkage weights')
         if not 0 <= self.joint_probability_weight < 1:
@@ -469,6 +474,7 @@ class StudyConfig:
     validation_calibration_fraction: float = 0.20
     search_jobs_per_method: int = 0
     split_validation_roles: bool = True
+    base_mean_selection: bool = False
     protocol: str = "common"
     mbmf_checkpoint_policy: str = "validation"
     mbmf_val_patience: int = 16
@@ -501,6 +507,8 @@ class StudyConfig:
     def validate(self):
         from vendor_method10.method10 import Method10Config
         Method10Config(**self.method8)
+        if not isinstance(self.base_mean_selection, bool):
+            raise ValueError('base_mean_selection must be boolean')
         if isinstance(self.search_seed,bool) or not isinstance(self.search_seed,int) or self.search_seed<0: raise ValueError("Invalid search seed")
         if isinstance(self.aemc_element_skip,bool) or not isinstance(self.aemc_element_skip,(int,float)) or not math.isfinite(self.aemc_element_skip) or not 0<=self.aemc_element_skip<=1:
             raise ValueError("Invalid AEMC element skip")

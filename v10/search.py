@@ -87,6 +87,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
         for rank, (name, variant) in enumerate(audited_trials(base.data.dataset, anchor)):
             exploratory_1m = base.data.dataset == 'ml-1m' and name.startswith('quadratic_')
             prefix = 'experimental' if name in EXPERIMENTAL_READOUTS or exploratory_1m else 'v104'
+            if name in ('co_rating_anchor', 'train_anchor'):
+                prefix = 'v108'
             model_trial(method, f'{prefix}_{rank}_{name}', variant)
         record = (base.v8.optimized_models or {}).get(method)
         if record:
@@ -278,7 +280,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
         return (0 if tag.startswith('default__') else .25 if tag.startswith('optimized__')
                 else .30 if tag.startswith('v100x_')
                 else .40 if tag == 'v7_incumbent__Method6' and base.data.dataset == 'ml-100k'
-                else .50 if tag.startswith('v104_')
+                else .45 if tag.startswith('paper_penalties=')
+                else .50 if tag.startswith(('v104_', 'v108_'))
                 else 1 if tag.startswith('v7_incumbent__')
                 else 8.7 if tag.startswith('autorec_context__')
                 else 2 if tag.startswith('prior_validated_v6')
@@ -548,9 +551,14 @@ def ablations(base):
                 spectral_neighbors=model.conditional_response and model.spectral_neighbors)
             if model.innovation_proposal_weight:
                 changes[method]['no_innovation_proposal_loss'] = dict(innovation_proposal_weight=0.)
+            if model.innovation_anchor_ridge:
+                changes[method]['no_train_anchor'] = dict(innovation_anchor_ridge=0.)
+            if model.co_rating_innovation:
+                changes[method]['no_co_rating'] = dict(co_rating_innovation=False)
         changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False,
-                                                         conditional_response=False, spectral_response=False,
-                                                         spectral_neighbors=False, joint_spectral_weight=0., spectral_innovation_weight=0.)
+                                                         conditional_response=False,
+                                                         spectral_response=bool(model.joint_spectral_weight or model.spectral_innovation_weight),
+                                                         spectral_neighbors=bool(model.spectral_neighbors and model.spectral_innovation_weight))
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)
             changes[method]['no_geometry_calibration']=dict(calibrate_geometry=False)
@@ -590,6 +598,8 @@ def ablations(base):
                 setattr(cfg.v8.models[method], key, value)
             if not cfg.v8.models[method].spectral_innovation_weight:
                 cfg.v8.models[method].innovation_proposal_weight = 0.
+                cfg.v8.models[method].innovation_anchor_ridge = 0.
+                cfg.v8.models[method].co_rating_innovation = False
             # Cutting a parent representation also removes its dependent readout;
             # disclose the resulting config in the ablation provenance table.
             if (method=="Method7" and not cfg.v8.models[method].identity_history) or (method=="Method3" and not cfg.v8.models[method].context_radius):
@@ -601,7 +611,8 @@ def ablations(base):
         current=base.v8.models[method]
         for tag,overrides in (("geometry_only",dict(readout_mode="geometric", conditional_response=False,
                                                   spectral_response=False, spectral_neighbors=False,
-                                                  joint_spectral_weight=0., spectral_innovation_weight=0., innovation_proposal_weight=0.)),
+                                                  joint_spectral_weight=0., spectral_innovation_weight=0., innovation_proposal_weight=0.,
+                                                  innovation_anchor_ridge=0., co_rating_innovation=False)),
                               ("decoder_only_null",dict(readout_mode="decoder")),
                               ("fixed_readout_gate",dict(readout_mode="coupled",readout_count_adaptive=False)),
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
@@ -627,7 +638,8 @@ def ablations(base):
                                               'equal_decoder_views', 'no_leave_one_out', 'raw_checkpoint_selection',
                                               'linear_rating_history', 'no_conditional_response', 'no_spectral_response',
                                               'no_local_spectral', 'no_joint_probability', 'no_joint_spectral',
-                                              'fixed_innovation_gate', 'no_spectral_innovation', 'no_innovation_proposal_loss')]
+                                              'fixed_innovation_gate', 'no_spectral_innovation', 'no_innovation_proposal_loss',
+                                              'no_train_anchor', 'no_co_rating')]
     return result
 
 

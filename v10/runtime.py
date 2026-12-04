@@ -213,6 +213,7 @@ def installed(engine, options):
             model,model_cfg=construct(device)
         model._v8_resume=bool(getattr(cfg,"_v8_resume",False))
         model._v104_fixed_epochs = cfg.v8.train_transform.get('kind') == 'refit'
+        model._v108_base_mean_selection = cfg.v8.base_mean_selection
         model._v8_recovery_interval=options.v8_recovery_interval
         model._v8_model_seed=int(seed)
         model._v8_initialization_fallback=initial_fallback

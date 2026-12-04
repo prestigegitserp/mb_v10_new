@@ -25,7 +25,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 DATASETS = ('synthetic', 'ml-100k', 'ml-1m', 'ml-10m', 'jester', 'bookcrossing')
-STAGES = ('plan', 'smoke', 'scan', 'test', 'develop', 'optimize', 'refit', 'report-refit', 'lossweights', 'ablation', 'kstudy', 'sparsity',
+STAGES = ('plan', 'smoke', 'scan', 'test', 'develop', 'optimize', 'refit', 'report-refit', 'response-report', 'lossweights', 'ablation', 'kstudy', 'sparsity',
           'calibration', 'density', 'report', 'status', 'audit', 'all',
           # optional, not part of `all`
           'lossstudy', 'ablation-fixed', 'convergence', 'temporal', 'curves')
@@ -39,7 +39,7 @@ DEFAULTS = dict(profile='light', protocol='common', datasets='ml-100k', data_roo
                 threads=4, storage='auto', host_budget_mb=512, ssd_budget_gb=64., cache_dir='./v10_cache',
                 no_plots=False, epoch_train_rmse='test-only', deterministic=False, include_temporal=False,
                 search_all_splits=False, include_refit=False, refit_monitor_fraction=None,
-                baseline_paper_replay=False)
+                baseline_paper_replay=False, paired_response=False)
 FLEXIBLE = {'stage', 'dry_run', 'resume', 'loss_methods', 'no_plots', 'threads', 'storage', 'host_budget_mb',
             'ssd_budget_gb', 'cache_dir', 'device', 'epoch_train_rmse', 'output', 'include_temporal',
             'include_refit'}
@@ -78,7 +78,9 @@ def parser():
     p.add_argument('--optimized-configs', type=Path,
                    help='OPTIMIZED_CONFIGS.json from an optimize run; added as scan candidates (VALIDATION decides)')
     p.add_argument('--include-refit', action='store_true', default=None,
-                   help="in 'all'/'develop': also refit winners on TRAIN+VAL and test them (separate table)")
+                   help="in 'all'/'develop'/'smoke': also run the separate fixed-epoch Refit phase")
+    p.add_argument('--paired-response', action='store_true', default=None,
+                   help='On ML-100K/1M, select by base mean and report native and shared response on paired TEST')
     p.add_argument('--refit-monitor-fraction', type=float,
                    help='refit: share of VALIDATION held out (default 0.45 for ML-100K, 0.10 elsewhere)')
     p.add_argument('--search-all-splits', action='store_true', default=None,
@@ -138,6 +140,8 @@ def resolve_recipe(a):
         if values.get(key) is None:
             values[key] = value
     if values['baseline_paper_replay']:
+        if values['paired_response']:
+            raise ValueError('Paper baseline replay and paired response use separate studies')
         protocol = values['protocol']
         if protocol not in ('aemc-paper', 'autorec-paper'):
             raise ValueError('Paper baseline replay requires --protocol aemc-paper or autorec-paper')
@@ -192,7 +196,14 @@ def build_commands(a):
     datasets = DATASETS if a.datasets == 'all' else tuple(a.datasets.split(','))
     if not datasets or set(datasets) - set(DATASETS):
         raise ValueError('Unknown datasets')
+    if a.stage == 'response-report':
+        datasets = tuple(dataset for dataset in datasets if dataset in ('ml-100k', 'ml-1m'))
+        if not datasets:
+            raise ValueError('Paired response reports require ml-100k or ml-1m')
     commands = []
+    if a.paired_response and a.methods and not {'Method7', 'AEMC-NE', 'AutoRec'}.issubset(
+            {name.strip() for name in a.methods.split(',')}):
+        raise ValueError('--paired-response requires Method7, AEMC-NE and AutoRec')
     for dataset in datasets:
         b = effective(a, dataset)
         splits = [s.strip() for s in str(b['split_seeds']).split(',') if s.strip()]
@@ -209,6 +220,9 @@ def build_commands(a):
                   '--v8-retain-candidates', 'metrics', '--v8-ablation-set', str(b['ablation_set'])]
         if a.baseline_paper_replay:
             common += ['--v8-paper-replay']
+        supports_response = dataset in ('ml-100k', 'ml-1m')
+        if a.paired_response and supports_response:
+            common += ['--v8-base-mean-selection']
         if a.methods:
             common += ['--methods', a.methods]
         if getattr(a, 'optimized_configs', None):
@@ -235,13 +249,28 @@ def build_commands(a):
             requested = ['scan', 'test']
         else:
             requested = [a.stage]
-        if a.include_refit and a.stage in ('all', 'develop'):
+        if a.include_refit and a.stage in ('all', 'develop', 'smoke'):
             requested.insert(requested.index('test') + 1, 'refit')
         if a.stage == 'all' and dataset == 'synthetic':
             requested.insert(-2, 'density')
         if a.stage == 'all' and a.include_temporal and dataset.startswith('ml-'):
             requested.insert(-2, 'temporal')
+        if a.paired_response and supports_response and any(stage in requested for stage in ('test', 'refit', 'report-refit')):
+            anchor = 'refit' if 'refit' in requested else 'report-refit' if 'report-refit' in requested else 'test'
+            requested.insert(requested.index(anchor)+1, 'response-report')
         for stage in requested:
+            if stage == 'response-report':
+                dataset_root = a.output/dataset
+                includes_refit = ('refit' in requested or 'report-refit' in requested or
+                                  (a.stage == 'response-report' and a.include_refit) or
+                                  (dataset_root/'refit/refit_locked_test_all.csv').is_file())
+                response_command = [sys.executable, str(ROOT/'compare_frozen_response.py'), '--study', str(dataset_root),
+                                    '--dataset', dataset, '--protocol', a.protocol, '--threads', str(a.threads),
+                                    '--phase', 'all' if includes_refit else 'primary']
+                if a.no_plots:
+                    response_command += ['--no-plots']
+                commands.append((dataset, stage, response_command))
+                continue
             command = {'test': 'final', 'report-refit': 'report'}.get(stage, stage)
             scope = stage in SEARCH_SCOPE
             stage_splits = search_splits if scope else ','.join(splits)

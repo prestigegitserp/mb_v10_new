@@ -133,6 +133,16 @@ def test_smoke_uses_quick_scan_and_test(tmp_path):
     assert all('--quick' in c for _, _, c in commands)
 
 
+@pytest.mark.parametrize('stage', ['develop', 'smoke'])
+def test_paired_recipe_locks_base_selection_and_builds_reports_after_refit(tmp_path, stage):
+    args = ['--stage', stage, '--output', str(tmp_path), '--paired-response', '--include-refit']
+    resolved, _ = resolve_recipe(parser().parse_args(args))
+    commands = build_commands(resolved)
+    assert [stage for _, stage, _ in commands] == ['scan', 'test', 'refit', 'response-report']
+    assert all('--v8-base-mean-selection' in command for _, _, command in commands[:3])
+    assert _value(commands[-1][2], '--phase') == 'all'
+
+
 def test_status_reports_pending_test_without_training(tmp_path):
     assert main(['--stage', 'status', '--output', str(tmp_path)]) == 0
     result = json.loads((tmp_path / 'ml-100k/MANUSCRIPT_CHECKLIST.json').read_text())

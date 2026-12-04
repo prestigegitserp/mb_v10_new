@@ -80,6 +80,7 @@ def run(pub, core, base, root, args):
     folder = Path(root) / "lossweights"
     folder.mkdir(parents=True, exist_ok=True)
     rows, curves = [], []
+    criterion = 'val_base_RMSE' if base.v8.base_mean_selection else 'val_RMSE'
 
     def trial(tag, anchor, beta, kind):
         method = anchor.methods[0]
@@ -113,15 +114,17 @@ def run(pub, core, base, root, args):
             trial(tag, anchor, beta, "grid")
         frame = pd.DataFrame(rows)
         frame = frame[(frame.anchor == tag)]
-        mean = frame.groupby("beta").val_RMSE.mean().sort_index()
-        best = float(mean.idxmin())
+        mean = frame.groupby('beta')[criterion].mean().sort_index()
+        # For Methods 1–6, alpha=0 is a descriptive ablation.
+        eligible = mean if method == 'Method7' else mean[mean.index < 1.]
+        best = float(eligible.idxmin())
         if refine > 0:
             for beta in (best - refine, best + refine):
                 beta = round(min(1.0, max(0.0, beta)), 6)
                 if not any(math.isclose(beta, b) for b in mean.index):
                     trial(tag, anchor, beta, "refine")
             frame = pd.DataFrame(rows)
-            mean = frame[frame.anchor == tag].groupby("beta").val_RMSE.mean().sort_index()
+            mean = frame[frame.anchor == tag].groupby('beta')[criterion].mean().sort_index()
         # alpha=0 removes the rating loss entirely; it is an ablation, never a winner.
         eligible = mean[[b < 1.0 for b in mean.index]] if method != "Method7" else mean
         winners[tag] = float(eligible.idxmin())
@@ -155,7 +158,7 @@ def run(pub, core, base, root, args):
         summary.to_csv(folder / "LOSS_WEIGHT_SUMMARY.csv", index=False)
     engine.json_write(folder / "LOSS_WEIGHT_PROTOCOL.json", anchor_protocol(
         anchors, kind="alpha/beta loss-weight study", grid=list(grid), refine_step=refine,
-        weight_selection="mean validation RMSE over model seeds; alpha=0 excluded as a winner",
+        weight_selection=f'Mean {criterion} over model seeds. Methods 1–6 require alpha > 0 for selection.',
         test_evaluated="once, for original and optimized weights only",
         adam_scale_note="Only beta/alpha relative to fixed priors changes Adam training"))
     plots(folder)

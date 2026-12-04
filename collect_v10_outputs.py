@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
-VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7')
+VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7', '10.0.8')
 RESULT_FILES = (
     "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
     "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",
@@ -168,6 +168,17 @@ def select_run_files(root, datasets, tables_only):
             availability[scope.relative_to(root).as_posix()] = {
                 stage: (scope / path).is_file() for stage, path in aggregates.items()
             }
+            for side in ('primary', 'refit'):
+                paired = scope/'paired_response'/side
+                paired_manifest = paired/'PAIRED_RESPONSE_MANIFEST.json'
+                availability[scope.relative_to(root).as_posix()]['paired_response_'+side] = paired_manifest.is_file()
+                if paired_manifest.is_file():
+                    add(paired, ('README.md', '*MANIFEST.json'))
+                    add(paired/'tables', ('*.csv',))
+                    add(paired/'fits', ('FROZEN_RESPONSE_FIT_*.json',))
+                    if not tables_only:
+                        add(paired, ('*.xlsx',))
+                    figures(paired/'figures')
             for stage_name, aggregate in aggregates.items():
                 stage = scope / stage_name
                 if not stage.is_dir():

@@ -133,10 +133,12 @@ def run(pub, core, base, root, args):
         target = folder / "jobs" / name
         table = engine.run_job(pub, core, job, target, args=args, validation_only=True,
                                extra=dict(type="optimize", anchor=tag, phase=phase, factor=factor, value=label))
-        row = table.iloc[0] if len(table) == 1 else table.mean(numeric_only=True)
-        val = float(table.val_RMSE.mean())
+        mean_prefix = 'val_base_' if job.v8.base_mean_selection else 'val_'
+        val = float(table[mean_prefix+'RMSE'].mean())
         record = dict(method=method, anchor=tag, phase=phase, factor=factor, setting=label, K=int(k),
-                      val_RMSE=val, val_MAE=float(table.val_MAE.mean()) if "val_MAE" in table else math.nan,
+                      val_RMSE=val, val_MAE=float(table[mean_prefix+'MAE'].mean()) if mean_prefix+'MAE' in table else math.nan,
+                      selection_basis='base_mean' if job.v8.base_mean_selection else 'native_mean',
+                      val_native_RMSE=float(table.val_RMSE.mean()),
                       train_RMSE=float(table.train_RMSE.mean()) if "train_RMSE" in table else math.nan,
                       parameters=float(table.parameter_count.mean()) if "parameter_count" in table else math.nan,
                       train_sec=float(table.train_wall_sec.mean()) if "train_wall_sec" in table else math.nan,
@@ -202,6 +204,7 @@ def run(pub, core, base, root, args):
         engine.json_write(folder / "OPTIMIZED_CONFIGS.json", dict(
             dataset=base.data.dataset, protocol=base.v8.protocol,
             selected_on="VALIDATION of the screening split only",
+            selection_basis='base_mean' if base.v8.base_mean_selection else 'native_mean',
             methods=final_configs))
         if args.optimize_validation_only:
             continue

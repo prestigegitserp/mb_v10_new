@@ -52,6 +52,7 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "history_signal", "quadratic_history", "conditional_response", "nested_response_validation", "spectral_response", "spectral_rank",
                 "spectral_neighbors", "spectral_exposure", "spectral_curvature", "spectral_degree_penalty", "spectral_ridge", "joint_spectral_weight",
                 "spectral_innovation_weight", "spectral_innovation_folds", "learned_innovation_gate", "innovation_proposal_weight",
+                "innovation_anchor_ridge", "co_rating_innovation",
                 "probability_fit", "joint_probability_weight", "joint_probability_cap", "ordinal_law")
 
 
@@ -66,7 +67,8 @@ def collect(base, args):
                    validation_selection_fraction=v.validation_selection_fraction if v.split_validation_roles else 1.0),
         latent_dims_K=list(base.core_config.latent_dims), methods=list(base.methods),
         search=dict(scan_mode=getattr(args, "scan_mode", None), search_jobs_per_method=v.search_jobs_per_method,
-                    search_profile=v.search_profile, ablation_set=getattr(v, "ablation_set", "core")),
+                    search_profile=v.search_profile, ablation_set=getattr(v, "ablation_set", "core"),
+                    base_mean_selection=v.base_mean_selection),
         device=base.execution.device if hasattr(base, "execution") else "auto",
         baselines=_baselines(base),
         methods_1_7={m: {k: getattr(c, k) for k in MODEL_FIELDS if hasattr(c, k)} for m, c in v.models.items()

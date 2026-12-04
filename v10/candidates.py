@@ -54,6 +54,9 @@ def audited_trials(dataset, anchor):
                       full_history_weight=0., loo_reconstruction_weight=0.)
     calibrated_innovation = dict(innovation, conditional_response=True, nested_response_validation=True)
     supervised_innovation = dict(calibrated_innovation, innovation_proposal_weight=.22 if dataset == 'ml-1m' else .35)
+    train_anchor = dict(innovation, innovation_anchor_ridge=.001, response_shrinkage=False,
+                        innovation_proposal_weight=.22 if dataset == 'ml-1m' else .35)
+    co_rating_anchor = dict(train_anchor, co_rating_innovation=True)
     quadratic_conditional = ('quadratic_conditional', dict(quadratic_history=True, conditional_response=True))
     view_gate = ('adaptive_decoder_views', dict(adaptive_view_readout=True))
     centered = dict(history_signal='centered', full_history_weight=0.,
@@ -100,6 +103,8 @@ def audited_trials(dataset, anchor):
                         ('no_transport_support', dict(transport_enabled=False, support_readout_strength=.20)),
                         decoder],
             'Method7': [('local_spectral_response', local),
+                        ('co_rating_anchor', co_rating_anchor),
+                        ('train_anchor', train_anchor),
                         ('supervised_innovation', supervised_innovation),
                         ('fold_aligned_innovation', innovation),
                         ('calibrated_innovation', calibrated_innovation),
@@ -134,6 +139,8 @@ def audited_trials(dataset, anchor):
                         ('prediction_emphasis', dict(prediction_weight=.75, mechanism_auxiliary_weight=.25)),
                         ('no_transport', dict(transport_enabled=False))],
             'Method7': [('local_spectral_response', dict(**quadratic[1], **local)),
+                        ('co_rating_anchor', dict(**quadratic[1], **co_rating_anchor)),
+                        ('train_anchor', dict(**quadratic[1], **train_anchor)),
                         ('supervised_innovation', dict(**quadratic[1], **supervised_innovation)),
                         ('fold_aligned_innovation', dict(**quadratic[1], **innovation)),
                         ('calibrated_innovation', dict(**quadratic[1], **calibrated_innovation)),

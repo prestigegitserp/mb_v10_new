@@ -111,7 +111,7 @@ class BaseModel(nn.Module):
     def load_state_dict(self, *args, **kwargs):
         result = super().load_state_dict(*args, **kwargs)
         self.clear_cache()
-        if self.cfg.spectral_neighbors:
+        if hasattr(self, 'spectral'):
             self.spectral.clear_cache()
         return result
 
@@ -1193,7 +1193,8 @@ class Method7(BaseModel):
         self.register_buffer("shape_fitted", torch.tensor(False))
         if cfg.spectral_innovation_weight:
             from .innovation import SpectralInnovation
-            self.innovation = SpectralInnovation(learned=cfg.learned_innovation_gate)
+            self.innovation = SpectralInnovation(learned=cfg.learned_innovation_gate, co_rating=cfg.co_rating_innovation,
+                                                 anchor_ridge=cfg.innovation_anchor_ridge)
 
     def prepare(self,h):
         identity=None
@@ -1233,11 +1234,12 @@ class Method7(BaseModel):
                 from .spectral_training import innovation_views
                 if not bool(self.spectral.fitted):
                     raise RuntimeError('Innovation needs the fitted TRAIN spectral reference')
-                spectral_prior = innovation_views(self.spectral, self._data, u, i, self.width)
+                spectral_prior = innovation_views(self.spectral, self._data, u, i, self.width,
+                                                   co_rating=self.cfg.co_rating_innovation)
             means, strength = self.innovation(means, spectral_prior, h, u, i, width=self.width,
                                                midpoint=self.mid, strength=self.cfg.spectral_innovation_weight)
             details['innovation_gate'] = strength
-            details['spectral_innovation_evidence'] = spectral_prior
+            details['spectral_innovation_evidence'] = spectral_prior[:, :4]
         if bool(self.response_fitted):
             from .response import baseline
             base = baseline(self,h,u,i)

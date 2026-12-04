@@ -70,6 +70,7 @@ class SpectralResponse(nn.Module):
         self.ridge = config.spectral_ridge
         self.neighbors = config.spectral_neighbors
         self._local = None
+        self._co_rating = None
         self.register_buffer('user_codes', torch.zeros(num_users, self.rank))
         self.register_buffer('item_codes', torch.zeros(num_items, self.rank))
         self.register_buffer('user_decoder', torch.zeros(num_users, self.rank))
@@ -93,7 +94,7 @@ class SpectralResponse(nn.Module):
 
     @torch.no_grad()
     def fit(self, data):
-        self._local = None
+        self.clear_cache()
         users, items, ratings = _train_arrays(data)
         nu, ni = data.num_users, data.num_items
         mean, bu, bi = _biases(users, items, ratings, nu, ni)
@@ -112,6 +113,22 @@ class SpectralResponse(nn.Module):
 
     def clear_cache(self):
         self._local = None
+        self._co_rating = None
+
+    @torch.no_grad()
+    def co_rating(self, data, users, items):
+        from .co_rating import build_directions
+        if self._co_rating is None or self._co_rating[0] is not data:
+            u, i, y = _train_arrays(data)
+            bu, bi = self.user_bias.cpu().numpy(), self.item_bias.cpu().numpy()
+            residual = y-float(self.center.cpu())-bu[u]-bi[i]
+            banks = build_directions(u, i, residual, (data.num_users, data.num_items))
+            self._co_rating = (data, *banks)
+        _, user, item = self._co_rating
+        u, i = users.cpu().numpy(), items.cpu().numpy()
+        with threadpool_limits(limits=min(4, torch.get_num_threads()), user_api='blas'):
+            views = np.column_stack((user.predict(u, i), item.predict(i, u)))
+        return torch.as_tensor(views, device=users.device)
 
     @torch.no_grad()
     def local(self, data, users, items, width):

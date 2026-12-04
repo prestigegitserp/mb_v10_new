@@ -23,7 +23,7 @@ def _large_csv_fields():
         csv.field_size_limit(previous)
 
 
-def export_workbook(report):
+def export_workbook(report, *, pair_data='tables/per_pair/*.csv.gz; no sampling or truncation'):
     import xlsxwriter
     report=Path(report);target=report/'research_tables.xlsx'
     temporary=report/'.research_tables.partial.xlsx'
@@ -35,7 +35,7 @@ def export_workbook(report):
             decimal=book.add_format({'num_format':'0.000000'})
             readme=book.add_worksheet('README')
             notes=[['V8 research tables','Values are not rounded in CSV/NPZ; Excel displays six decimals.'],
-                   ['Full pair-level data','See tables/per_pair/*.csv.gz and the original prediction NPZ archives.'],
+                   ['Full pair-level data',pair_data],
                    ['Row limits','Large tables are split across sheets, never truncated.'],
                    ['Uncertainty','Outer-split SD and fixed-model user bootstrap are different quantities.'],
                    ['Test boundary','Validation-only workbooks contain no test metrics or test pair data.'],
@@ -86,7 +86,7 @@ def export_workbook(report):
         temporary.replace(target)
     finally:temporary.unlink(missing_ok=True)
     manifest=dict(workbook=target.name,sha256=hashlib.sha256(target.read_bytes()).hexdigest(),sources=dictionary,
-                  complete_pair_data='tables/per_pair/*.csv.gz; no sampling or truncation',
+                  complete_pair_data=pair_data,
                   oversized_cells='Explicit CSV references; original full values are retained in CSV')
     (report/'WORKBOOK_MANIFEST.json').write_text(json.dumps(manifest,indent=2))
     return manifest

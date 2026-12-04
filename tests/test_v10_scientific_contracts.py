@@ -186,14 +186,15 @@ def test_spectral_training_excludes_both_copies_of_each_query():
     assert (expected-changed).abs().max() > 1e-4
 
 
-def test_innovation_prior_uses_the_exact_same_context_as_the_neural_mask():
+@pytest.mark.parametrize('co_rating', [False, True])
+def test_innovation_prior_uses_the_exact_same_context_as_the_neural_mask(co_rating):
     from v10.spectral_training import FoldAlignedSampler, out_of_fold_views
 
     torch.set_num_threads(1)
     data = tiny_data()
     _, inverse = (data.train_users*data.num_items+data.train_items).unique(return_inverse=True)
     cfg = small('Method7', spectral_response=True, spectral_neighbors=True, spectral_rank=6,
-                spectral_innovation_weight=.8)
+                spectral_innovation_weight=.8, co_rating_innovation=co_rating)
     sampler = FoldAlignedSampler(inverse, cfg.spectral_innovation_folds)
     include, targets, fraction = sampler.sample(0)
     assert torch.equal(targets, sampler.membership == 0) and torch.equal(include, ~targets)
@@ -201,9 +202,40 @@ def test_innovation_prior_uses_the_exact_same_context_as_the_neural_mask():
     before = out_of_fold_views(data, cfg, inverse, membership=sampler.membership)
     data.train_ratings_raw[targets] = 5.
     after = out_of_fold_views(data, cfg, inverse, membership=sampler.membership)
-    assert before.shape == (len(inverse), 4)
+    assert before.shape == (len(inverse), 8 if co_rating else 4)
     torch.testing.assert_close(before[targets], after[targets], atol=0., rtol=0.)
     assert (before[include]-after[include]).abs().max() > 1e-4
+
+
+def test_train_anchor_is_fitted_and_preserved_by_checkpoint():
+    data = validation_roles(tiny_data(), StudyConfig())
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small('Method7', spectral_response=True, spectral_neighbors=True, spectral_rank=6,
+                spectral_innovation_weight=.8, co_rating_innovation=True, innovation_anchor_ridge=.001,
+                full_history_weight=0., response_shrinkage=False).validate()
+    model = instantiate(data, cfg, 26)
+    result = train_v8(training_pub(), model, data, cfg, None)
+    assert 'ridge anchor' in result['objective']
+    assert model.innovation.anchor_weights.shape == (17,)
+    assert model.innovation.anchor_weights.abs().sum() > 0
+    pairs = data.val_users, data.val_items
+    with torch.no_grad():
+        before = model.predict_raw_pairs(data, *pairs)
+        model.load_state_dict(model.state_dict())
+        after = model.predict_raw_pairs(data, *pairs)
+    torch.testing.assert_close(before, after)
+
+
+def test_paired_router_uses_train_oof_gate():
+    data = validation_roles(tiny_data(), StudyConfig())
+    data.test_ratings_raw.fill_(float('nan'))
+    cfg = small('Method2', router_enabled=True, router_support_shrinkage=True)
+    model = instantiate(data, cfg, 26)
+    model._v108_base_mean_selection = True
+    result = train_v8(training_pub(), model, data, cfg, None)
+    assert result['v8_routing']['selection_head'] == 'oof_expert_combination'
+    assert result['v8_routing']['selected_oof_hold_MSE'] >= 0.
+    assert result['v8_routing']['selected_final_val_MSE'] is None
 
 
 @pytest.mark.parametrize('joint_probability', [0., .08])

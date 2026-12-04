@@ -57,6 +57,8 @@ def candidate_identity(model, data, config):
     from .config import implementation_signature
     spec = dict(config=asdict(config) if is_dataclass(config) else vars(config),
                 seed=model._v8_model_seed, source=implementation_signature(),
+                base_mean_selection=getattr(model, '_v108_base_mean_selection', False),
+                fixed_epochs=getattr(model, '_v104_fixed_epochs', False),
                 triples=tensor_digest([getattr(data, role+'_'+part) for role in ('train','val')
                         for part in ('users','items','ratings_raw')]))
     return hashlib.sha256(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()
@@ -108,6 +110,8 @@ class EpochRecovery:
         self.enabled = bool(getattr(model, '_v8_resume', False))
         self.interval = int(getattr(model, '_v8_recovery_interval', 5))
         self.config=asdict(config or model.cfg) if is_dataclass(config or model.cfg) else vars(config or model.cfg)
+        self.selection = dict(base_mean=getattr(model, '_v108_base_mean_selection', False),
+                              fixed_epoch=getattr(model, '_v104_fixed_epochs', False))
         self.payload = None
         if self.path and self.enabled and self.path.is_file():
             self.payload = torch.load(self.path, map_location='cpu', weights_only=False)
@@ -115,7 +119,8 @@ class EpochRecovery:
             model._v8_prior_training_seconds=self.elapsed_before
             phases=_recovered_time.get()
             if phases is not None:phases[str(self.path)]=self.elapsed_before
-            if self.payload['config'] != self.config:
+            if (self.payload['config'] != self.config or
+                    self.payload.get('selection', dict(base_mean=False, fixed_epoch=False)) != self.selection):
                 raise ValueError('Epoch recovery configuration mismatch')
             model.load_state_dict(self.payload['model'])
             for name, p in model.named_parameters():
@@ -137,7 +142,7 @@ class EpochRecovery:
         warm_root=self.path.parent.parent/'warm_start'
         warm_prior=(sum(seconds for name,seconds in (_recovered_time.get() or {}).items()
                         if warm_root in Path(name).parents) if self.path.name=='baseline.pt' else 0.)
-        atomic_save(dict(config=self.config, model=model.state_dict(), optimizer=optimizer.state_dict() if optimizer is not None else None,
+        atomic_save(dict(config=self.config, selection=self.selection, model=model.state_dict(), optimizer=optimizer.state_dict() if optimizer is not None else None,
                          rng=rng_state(generator), requires_grad={n:p.requires_grad for n,p in model.named_parameters()},
                          local=state,elapsed_seconds=self.elapsed_before+warm_prior+time.perf_counter()-self.started), self.path)
 

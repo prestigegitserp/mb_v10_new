@@ -224,8 +224,11 @@ def _train_mean(pub, model, data, trace):
         spectral_prior = out_of_fold_views(data, cfg, sampler.inverse, membership=membership)
         if recovery.payload is None:
             model.spectral.fit(data)
+            if cfg.innovation_anchor_ridge:
+                model.innovation.fit_anchor(spectral_prior, data.train_ratings_raw, width=model.width, midpoint=model.mid)
     fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
-    calibrated_selection = cfg.checkpoint_response_fit and not fixed_epochs
+    calibrated_selection = (cfg.checkpoint_response_fit and not fixed_epochs
+                            and not getattr(model, '_v108_base_mean_selection', False))
     loo_history = None
     if cfg.loo_reconstruction_weight and cfg.prediction_weight:
         from .leave_one_out import LeaveOneOutHistory
@@ -407,6 +410,8 @@ def _train_mean(pub, model, data, trace):
     objective = 'masked query MSE'
     if cfg.innovation_proposal_weight:
         objective += ' with auxiliary neural proposal MSE'
+    if cfg.innovation_anchor_ridge:
+        objective += ' around a ridge anchor fitted on pair-held-out TRAIN features'
     if cfg.joint_probability_weight and cfg.prediction_weight:
         objective += ' and probabilistic score'
     if loo_history is not None:
@@ -443,6 +448,7 @@ def _training_subset(data, keep):
 
 def fit_router(pub, model, data):
     cfg = model.cfg
+    base_selection = getattr(model, '_v108_base_mean_selection', False)
     n = len(data.train_users)
     pairs = data.train_users*model.ni+data.train_items
     unique, inverse = torch.unique(pairs, return_inverse=True)
@@ -466,6 +472,8 @@ def fit_router(pub, model, data):
             expert._v8_artifact_dir=Path(model._v8_artifact_dir)/f"oof_fold_{fold}"
         expert._v8_resume=getattr(model,"_v8_resume",False)
         expert._v8_recovery_interval=getattr(model,"_v8_recovery_interval",5)
+        expert._v108_base_mean_selection = base_selection
+        expert._v104_fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
         info = train_mean(pub, expert, subset)
         if hasattr(expert,"_v8_artifact_dir"):
             (expert._v8_artifact_dir/"history.json").write_text(json.dumps(info,indent=2))
@@ -480,19 +488,6 @@ def fit_router(pub, model, data):
         del expert
     model.eval()
     with torch.no_grad():
-        h, s = model.eval_state()
-        vp1, vp2 = model.experts(h, s, data.val_users, data.val_items)
-        difference = oof[:, 0]-oof[:, 1]
-        denom = float(difference.square().sum())
-        optimal = .5 if denom < 1e-12 else float(((data.train_ratings_raw-oof[:, 1])*difference).sum())/denom
-        candidates = [float(torch.sigmoid(model.mix)), min(max(optimal, 0.), 1.), .5]
-        def final_mse(prediction):
-            point = model.finish_readout(h, s, data.val_users, data.val_items, prediction, {})[0]
-            return float((point-data.val_ratings_raw).double().square().mean())
-        lambda0 = min(candidates, key=lambda g: final_mse(g*vp1+(1-g)*vp2))
-        model.router.lambda0.fill_(lambda0)
-        p0 = lambda0*oof[:, 0]+(1-lambda0)*oof[:, 1]
-        target = (data.train_ratings_raw-p0)*difference
         # Hold out users for router fitting diagnostics; no IDs enter its inputs.
         users = torch.randperm(model.nu, generator=rng).to(pairs.device)
         hold_users = users[:max(1, model.nu//5)]
@@ -500,6 +495,25 @@ def fit_router(pub, model, data):
         if hold.all() or not hold.any():
             hold = torch.arange(n, device=pairs.device) % 5 == 0
         fit = ~hold
+        difference = oof[:, 0]-oof[:, 1]
+        use = fit if base_selection else slice(None)
+        d = difference[use]
+        denom = float(d.square().sum())
+        optimal = .5 if denom < 1e-12 else float(((data.train_ratings_raw[use]-oof[use, 1])*d).sum())/denom
+        optimal = min(max(optimal, 0.), 1.)
+        if base_selection:
+            lambda0 = optimal
+        else:
+            candidates = [float(torch.sigmoid(model.mix)), optimal, .5]
+            h, s = model.eval_state()
+            vp1, vp2 = model.experts(h, s, data.val_users, data.val_items)
+            def final_mse(prediction):
+                point = model.finish_readout(h, s, data.val_users, data.val_items, prediction, {})[0]
+                return float((point-data.val_ratings_raw).double().square().mean())
+            lambda0 = min(candidates, key=lambda g: final_mse(g*vp1+(1-g)*vp2))
+        model.router.lambda0.fill_(lambda0)
+        p0 = lambda0*oof[:, 0]+(1-lambda0)*oof[:, 1]
+        target = (data.train_ratings_raw-p0)*difference
         router = model.router
         router.center.copy_(features[fit].mean(0))
         router.scale.copy_(features[fit].std(0, unbiased=False).clamp_min(.05))
@@ -570,15 +584,25 @@ def fit_router(pub, model, data):
     router.fitted.fill_(True)
     router.requires_grad_(False)
     with torch.no_grad():
-        val_features = model.routing_features(h, data.val_users, data.val_items, vp1, vp2)
+        if base_selection:
+            p1, p2 = oof[hold].unbind(-1)
+            gate_features = xhold
+            counts = torch.expm1(10*xhold[:, :2]).round()
+            def evaluate_gate(point):
+                return float((point-data.train_ratings_raw[hold]).double().square().mean())
+        else:
+            p1, p2 = vp1, vp2
+            gate_features = model.routing_features(h, data.val_users, data.val_items, p1, p2)
+            counts = torch.stack((h.user_counts[data.val_users], h.item_counts[data.val_items]), -1)
+            evaluate_gate = final_mse
+        support = (counts/(counts+cfg.count_tau)).prod(-1).sqrt()
         scores = []
         for strength in (0., .25, .5, 1.):
             router.strength.fill_(strength)
-            gate, _ = router(val_features, vp1-vp2)
+            gate, _ = router(gate_features, p1-p2)
             if cfg.router_support_shrinkage:
-                support=(h.user_counts[data.val_users]/(h.user_counts[data.val_users]+cfg.count_tau)*h.item_counts[data.val_items]/(h.item_counts[data.val_items]+cfg.count_tau)).sqrt()
                 gate=router.lambda0+support*(gate-router.lambda0)
-            scores.append((final_mse(gate*vp1+(1-gate)*vp2), strength))
+            scores.append((evaluate_gate(gate*p1+(1-gate)*p2), strength))
         selected = min(scores)
         router.strength.fill_(selected[1])
     model.clear_cache()
@@ -592,12 +616,14 @@ def fit_router(pub, model, data):
     return dict(folds=folds, oof_pairs=n, oof_expert_optimizer_steps=total_steps,
                 router_optimizer_steps=optimizer_steps, router_history=router_history,
                 selected_lambda0=lambda0, selected_router_strength=selected[1],
-                selection_head="final_readout", selected_final_val_MSE=selected[0],
+                selection_head='oof_expert_combination' if base_selection else 'final_readout',
+                selected_final_val_MSE=None if base_selection else selected[0],
+                selected_oof_hold_MSE=selected[0] if base_selection else None,
                 benefit_conditioning="context+pair" if cfg.router_context_only and cfg.router_fine_benefit else "coarse/legacy",
                 context_curvature_penalty=cfg.router_context_penalty,
                 threshold_status=("count-only OOF point-risk control" if cfg.router_counts_only
                                   else "model-based, not a certified conditional interval"),
-                final_refit_distribution_shift="OOF experts use smaller training contexts; strength selected on validation only")
+                final_refit_distribution_shift='OOF experts use smaller training contexts')
 
 
 def _mean_signature(model):

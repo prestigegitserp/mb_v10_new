@@ -32,11 +32,14 @@ class FoldAlignedSampler:
         return ~query, query, self.fractions[fold]
 
 
-def innovation_views(model, data, users, items, width):
+def innovation_views(model, data, users, items, width, *, co_rating=False):
     means = model(users, items, width)
     residuals = (model.local(data, users, items, width) if model.neighbors
                  else (torch.zeros_like(means[0]), torch.zeros_like(means[1])))
-    return torch.stack((*means, *residuals), -1)
+    evidence = torch.stack((*means, *residuals), -1)
+    if co_rating:
+        evidence = torch.cat((evidence, model.co_rating(data, users, items)), -1)
+    return evidence
 
 
 @torch.no_grad()
@@ -45,7 +48,8 @@ def out_of_fold_views(data, config, inverse, *, membership=None):
     membership = fold_membership(inverse) if membership is None else membership
     folds = int(membership.max())+1
     innovation = bool(config.spectral_innovation_weight)
-    views = torch.empty((len(membership), 4 if innovation else 2), dtype=data.train_ratings_raw.dtype)
+    n_views = 4+4*config.co_rating_innovation if innovation else 2
+    views = torch.empty((len(membership), n_views), dtype=data.train_ratings_raw.dtype)
     users, items, ratings = (getattr(data, 'train_'+name).detach().cpu()
                              for name in ('users', 'items', 'ratings_raw'))
     width = data.rating_max-data.rating_min
@@ -60,7 +64,8 @@ def out_of_fold_views(data, config, inverse, *, membership=None):
         model = SpectralResponse(data.num_users, data.num_items, local)
         model.fit(fit)
         if innovation:
-            views[held] = innovation_views(model, fit, users[held], items[held], width)
+            views[held] = innovation_views(model, fit, users[held], items[held], width,
+                                           co_rating=config.co_rating_innovation)
         else:
             views[held] = torch.stack(model(users[held], items[held], width), -1)
     return views.to(device)

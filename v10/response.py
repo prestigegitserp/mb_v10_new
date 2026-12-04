@@ -5,6 +5,7 @@ interval 0<=a<=1 the exact least-squares optimum is also evaluated. Extrapolatio
 uses the original discrete grid and is disabled for probabilistic Method7.
 """
 import math
+import numpy as np
 import torch
 
 SCALES = (0., .25, .5, .75, 1., 1.25, 1.5, 2.)
@@ -20,6 +21,30 @@ def baseline(model, history, users, items):
 
 def transform(prediction, base, scale, lo, hi):
     return (base+scale*(prediction-base)).clamp(lo,hi)
+
+
+@torch.no_grad()
+def base_forecast(pub, model, data, split, chunk_size):
+    """Score the frozen mean with validation-fitted mean adjustments disabled."""
+    controls = {'conditional_fitted': False, 'response_fitted': False,
+                'response_scale': 1., 'geometry_scale': 1.}
+    changes = [(buffer, buffer.clone(), base) for name, base in controls.items()
+               if (buffer := getattr(model, name, None)) is not None and buffer.item() != base]
+    if not changes:
+        return None
+    training = model.training
+    model.eval()
+    try:
+        for buffer, _, base in changes:
+            buffer.fill_(base)
+        u, i, truth = pub._split_tensors(data, split)
+        point = pub._predict_raw_chunked(model, data, u, i, chunk_size).cpu().numpy().astype(np.float64)
+        error = point-truth.cpu().numpy().astype(np.float64)
+        return point, float(np.sqrt(np.square(error).mean())), float(np.abs(error).mean())
+    finally:
+        for buffer, before, _ in changes:
+            buffer.copy_(before)
+        model.train(training)
 
 
 @torch.no_grad()
@@ -44,7 +69,8 @@ def fit_response(model,data):
                for s in range(0, len(u), model.cfg.batch_size)]
     if convex_only and model.cfg.spectral_innovation_weight:
         from .spectral_training import innovation_views
-        inputs = [dict(spectral_prior=innovation_views(model.spectral, data, bu, bi, model.width)) for bu, bi in batches]
+        inputs = [dict(spectral_prior=innovation_views(model.spectral, data, bu, bi, model.width,
+                                                       co_rating=model.cfg.co_rating_innovation)) for bu, bi in batches]
     else:
         inputs = [{} for _ in batches]
     b = torch.cat([baseline(model, h, bu, bi).double().cpu() for bu, bi in batches])

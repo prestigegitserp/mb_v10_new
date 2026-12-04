@@ -174,7 +174,9 @@ def scan_dataset(pub,core,base,dsroot,args):
         'search_jobs_per_method_limit':base.v8.search_jobs_per_method,'grid_truncated':bool(base.v8.search_jobs_per_method),
         'excluded_from_search':['train_fraction','synthetic_density','dataset-sensitive tests'],
         'selection_metric':'val_selection_RMSE',
-        'selection_rule':'mean validation selection RMSE across identical split/model seeds; conditional response uses cross-fit scores'}
+        'selection_rule': ('mean base validation RMSE across identical split/model seeds'
+                           if base.v8.base_mean_selection else
+                           'mean validation selection RMSE across identical split/model seeds; conditional response uses cross-fit scores')}
     plan_file=target/'V8_SEARCH_PLAN.json'
     if plan_file.is_file() and json.loads(plan_file.read_text())!=declaration:
         raise ValueError('Different search plan at existing output; choose a new --output')
