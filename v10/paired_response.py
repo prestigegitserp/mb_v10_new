@@ -178,7 +178,7 @@ def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
     if conditional_intervals.is_file():
         pd.read_csv(conditional_intervals).to_csv(tables/'paired_user_intervals.csv', index=False)
     from . import fit_audit
-    from .reporting import _histories, _write
+    from .reporting import _histories, _write, render_training
     jobs = [(method, split, seed, files['train'].parent.parent)
             for (split,seed), methods in groups.items() for method,files in methods.items()]
     history_rows = locked.assign(artifact_root=[str(groups[(r.split_seed,r.model_seed)][r.method]['train'].parent.parent)
@@ -191,9 +191,11 @@ def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
     export_workbook(out, pair_data='Original locked NPZ archives and the Validation-derived coefficients in fits/.')
     if plots:
         from .paired_response_figures import render
+        smoke = _smoke_study(source)
         render(out, summary, outer_gaps, gains, exposure,
-               title=f'{dataset} / {protocol} / {phase}', smoke=_smoke_study(source))
-        fit_audit.render(out/'figures', audit_frames, smoke=_smoke_study(source))
+               title=f'{dataset} / {protocol} / {phase}', smoke=smoke)
+        render_training(out/'figures', locked, history, auxiliary, smoke=smoke)
+        fit_audit.render(out/'figures', audit_frames, smoke=smoke)
     scopes = locked.selection_scope.value_counts().to_dict()
     pane = summary.pivot(index='method', columns='view', values='RMSE_mean')
     lines = ['| Method | Base RMSE | Native RMSE | Shared RMSE |', '|---|---:|---:|---:|']
@@ -215,6 +217,9 @@ def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
                 methods=sorted(locked.method.unique()), selection_scope=scopes,
                 response_validation_scope=fit_records[0]['response_validation_scope'],
                 scores_sha256=hashlib.sha256((tables/'scoring_modes.csv').read_bytes()).hexdigest(),
+                tables=[dict(path=str(p.relative_to(out)), sha256=hashlib.sha256(p.read_bytes()).hexdigest())
+                        for p in sorted(tables.glob('*.csv'))],
+                figures=[str(p.relative_to(out)) for p in sorted((out/'figures').glob('*'))],
                 locked_source=str(source), locked_source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
 
 

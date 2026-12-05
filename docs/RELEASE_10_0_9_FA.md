@@ -16,6 +16,8 @@
 
 در TRAIN، هر زوج و همهٔ تکرارهایش در یک fold قرار می‌گیرند. برای هر fold، پیش‌پردازش طیفی، حل کرنلی و ورودی تاریخچه از متمم آن fold ساخته می‌شوند. مدل باقی‌ماندهٔ خطا نسبت به پیش‌بینی اولیه را یاد می‌گیرد. برازش نقطهٔ شروعِ Ridge همهٔ ویژگی‌های خارج از fold و پاسخ‌های TRAIN را کنار هم استفاده می‌کند. RMSE این برازش **درون‌نمونه‌ای** است. هنگام پیش‌بینی دادهٔ بیرونی، نمایه‌ها از TRAIN همان فاز می‌آیند. `kernel_corating_anchor`، نامزدهای ۱۰.۰.۸ و برش `no_kernel_history` امکان مقایسهٔ سازوکارها را فراهم می‌کنند. فرضیهٔ کرنلی در این نسخه برای Method7 است. نامزدهای اختصاصی Methods 1–8 و ثبت مسیر آموزش همهٔ روش‌ها در مطالعه موجودند.
 
+در یک کنترل هم‌شرایط روی بخش انتخاب Validation در ML‑100K، با split `5331`، seed مدل `11`، سقف ۷۰ epoch و ۲۷۰۰ زوج، RMSEِ `train_anchor` و `co_rating_anchor` از ۱۰.۰.۸ به‌ترتیب `0.87439` و `0.87476` بود. افزودن کرنل به `train_anchor` آن را به `0.86938` رساند. این آزمایش فقط بخش انتخاب را امتیازدهی کرد. نتایج TEST نسخه‌های قبلی روی splitهای دیگر برای جداکردن سهم کرنل کافی نیستند.
+
 ## مسیر انتخاب و آزمون
 
 - `--paired-response` درون Validation را تقریباً به ۶۰٪ برای انتخاب checkpoint و تنظیمات، ۲۰٪ برای برازش اصلاح و ۲۰٪ برای پذیرش اصلاح تقسیم می‌کند. تخصیص بر اساس شناسهٔ زوج و seed است. در `aemc-paper` سهم بیرونی همچنان ۸۵٫۵٪ TRAIN، ۴٫۵٪ Validation و ۱۰٪ TEST است.
@@ -34,7 +36,7 @@
 |---|---|---:|---:|---:|---:|
 | Method7 | Primary | **0.87097** | **0.87097** | **0.68129** | **0.68129** |
 | AEMC‑NE | Primary | 0.88314 | 0.87540 | 0.70012 | 0.69238 |
-| AutoRec | Primary | 0.88257 | 0.87523 | 0.69956 | 0.69288 |
+| AutoRec | Primary | 0.88257 | 0.87522 | 0.69956 | 0.69288 |
 | Method7 | Refit | **0.86932** | **0.86932** | **0.67987** | **0.67987** |
 | AEMC‑NE | Refit | 0.88132 | 0.88132 | 0.69866 | 0.69866 |
 | AutoRec | Refit | 0.88104 | 0.88104 | 0.69829 | 0.69829 |
@@ -46,8 +48,13 @@
 | Method7 | Primary | **0.82339** | 0.82214 | **0.64018** | 0.64394 |
 | AEMC‑NE | Primary | 0.82926 | **0.81910** | 0.65147 | **0.64228** |
 | AutoRec | Primary | 0.83234 | 0.82107 | 0.65347 | 0.64376 |
+| Method7 | Refit | **0.82088** | **0.82088** | **0.63807** | **0.63807** |
+| AEMC‑NE | Refit | 0.82679 | 0.82317 | 0.64930 | 0.64301 |
+| AutoRec | Refit | 0.83080 | 0.82577 | 0.65283 | 0.64574 |
 
 در Primaryِ ML‑1M، Method7 در Base از دو رقیب جلو بود. Shared خطای AEMC‑NE را `0.01016` و خطای Method7 را `0.00126` پایین آورد. بنابراین بعد از اصلاح مشترک، Method7 از AEMC‑NE حدود `0.00304` و از AutoRec حدود `0.00107` عقب ماند. بازهٔ توصیفی ۹۵٪ فاصلهٔ مشترک با AEMC‑NE از `+0.00211` تا `+0.00390` است. سقف‌های Primary برای Method7، AEMC‑NE و AutoRec به‌ترتیب ۵۵، ۶۰۰ و ۲۲۰ و epochهای منتخب ۵۵، ۶۰۰ و ۱۴۰ بودند. AEMC‑NE هنگام رسیدن به سقف همچنان در Validation در حال بهبود بود.
+
+در Refitِ ML‑1M، Shared برای Method7 هویت را برگزید. Method7 در RMSE و MAE از هر دو رقیبِ Refit جلو افتاد. فاصلهٔ RMSE مشترک با AEMC‑NE از `+0.00304` در Primary به `−0.00229` در Refit رسید. بازهٔ توصیفی ۹۵٪ این فاصله در Refit از `−0.00358` تا `−0.00103` است. TEST همان ۱۰۰٬۰۲۰ زوج بود. برازش و پذیرش Shared در Refit هرکدام روی ۹۰۰ زوج انجام شد. بهترین RMSE کل این اجرای ML‑1M همان `0.81910` متعلق به Primaryِ AEMC‑NE با اصلاح مشترک بود. [جدول اعداد با دقت کامل و هش TEST](v109_pilot_4519.csv)
 
 مرجع AEMC‑NE به‌ترتیب `0.8767 ± 0.0089` و `0.8248 ± 0.0024` است. اجرای AutoRec در همان مقاله `0.8818` و `0.8291` گزارش شده است. مقالهٔ AutoRec برای ML‑1M مقادیر `0.831` و `0.827` را تحت طراحی دیگری گزارش می‌کند. مقایسهٔ مقاله و اجرای محلی را به‌عنوان فاصلهٔ عددی بیاورید و رتبهٔ مدل‌ها را روی TESTهای جفت‌شده گزارش کنید. [AEMC‑NE، جدول ۲](https://proceedings.iclr.cc/paper_files/paper/2024/file/6cd3ac24cdb789beeaa9f7145670fcae-Paper-Conference.pdf) · [AutoRec، جدول ۱](https://users.cecs.anu.edu.au/~u5098633/papers/www15.pdf)
 
@@ -94,11 +101,14 @@ python paper_v10.py --stage develop --profile paper --protocol autorec-paper --b
 | ضرایبِ ریدج TRAIN، Native و Shared، جریمه، وضعیت اعمال یا رد | `ridge_coefficients.csv`، `ridge_fit_summary.csv`، `validation_ridge_paths.csv` و `fits/FROZEN_RESPONSE_FIT_*.json` |
 | نقش‌ها، چکیدهٔ داده، روش حل کرنل، تعداد هدف و برچسب هر fold | `validation_role_coverage.csv`، `train_feature_folds.csv`، `kernel_training_folds.csv` |
 | مسیر epoch و مراحل کمکی، تنظیمات منتخب و بودجه | `epoch_history.csv`، `auxiliary_phase_history.csv`، `phase_and_execution_diagnostics.csv` و `RUN_SETTINGS_*.json` |
-| شکل مسیر جریمه، ضرایب، پذیرش روی hold و برازش TRAIN | `ridge_penalty_path`، `ridge_coefficients`، `validation_hold_checks` و `train_anchor_fit` در `figures/` |
+| شکل زیان آموزش، Validation و checkpoint منتخب | `training_objective_facets`، `training_validation_facets` و `training_generalization_facets` در `figures/` |
+| شکل مسیر جریمه، ضرایب، وضعیت برازش و پذیرش روی hold | `ridge_penalty_path`، `ridge_coefficients`، `ridge_fit_decisions`، `validation_hold_checks` و `train_anchor_fit` در `figures/` |
 | نامزدهای جست‌وجو، نتایج Validation و جزئیات برازش هر نامزد | `search/validation_ranked_configs.csv` و `search/publication/{tables,figures}/candidate_fits/` |
 | تاریخچهٔ ارزیابی عادی و Refit، ابلیشن و تنظیم وزن زیان | `publication/`، `refit/publication/`، `ablations/` و `lossweights/` |
 
 جدول ممیزی هسته برای هر fold مقدار λ، تعداد هدف‌های حل مستقیم و تقریبی و چکیدهٔ TRAIN را ذخیره می‌کند. وزن دقیق Ridgeِ نقطهٔ شروع و اصلاح‌ها در CSV است. ضرایب بزرگِ کرنلِ تک‌هدف از داده، تنظیمات و seed ثابت قابل بازسازی‌اند. شکل‌ها فقط وقتی تولید می‌شوند که دادهٔ مرحله موجود باشد. برای نمونه اگر نامزد کرنلی در یک split انتخاب نشود، گزارش همهٔ نامزدها همچنان ردیف آن را دارد.
+
+وقتی نقش برازش کم‌نمونه باشد، اصلاح Shared با وضعیت `SMALL_VALIDATION` به Base برمی‌گردد و شمار نمونه و حد لازم ثبت می‌شوند. در بررسی کوتاه MNAR روی ML‑100K، `response_fit` برای Primary و Refit به‌ترتیب ۲۰۰ و ۹۰ زوج داشت. شکل تصمیم‌ها این بازگشت را نمایش می‌دهد.
 
 ```bash
 python collect_v10_outputs.py --v1009 ./results_v109/aemc-paper \

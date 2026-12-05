@@ -330,7 +330,78 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
     return manifest
 
 
+def render_training(folder, runs, history, auxiliary, *, smoke=False):
+    """Use the same recorded histories in ordinary and paired reports."""
+    from .figures import _save, _style
+
+    def color(method):
+        return COLORS.get(method, "#777777")
+
+    def save(fig, name):
+        _save(fig, folder, name, smoke)
+
+    with _style() as plt:
+        if len(history) and "val_RMSE" in history:
+            methods=history.method.unique();columns=min(4,len(methods));rows=math.ceil(len(methods)/columns)
+            fig,axes=plt.subplots(rows,columns,figsize=(3.1*columns,2.35*rows),squeeze=False,constrained_layout=True)
+            for ax,method in zip(axes.flat,methods):
+                for _,line in history[history.method==method].groupby(["history_id","source"]):
+                    ax.plot(line.epoch,line.val_RMSE,color=color(method),lw=1.1,alpha=.85)
+                    match=runs[(runs.method==method)&(runs.model_seed.astype(str)==str(line.seed.iloc[0]))&(runs.split_seed.astype(str)==str(line.split.iloc[0]))]
+                    if "init_mode" in match:match=match[match.init_mode.fillna("NA").astype(str)==str(line.init.iloc[0])]
+                    if method not in ("AutoRec","AEMC-NE"):match=match[match.K==int(line.K.iloc[0])]
+                    if "best_epoch" in match:
+                        chosen=line[line.epoch.isin(match.best_epoch.dropna().unique())]
+                        ax.scatter(chosen.epoch,chosen.val_RMSE,color=color(method),s=18,zorder=3)
+                ax.set(title=method,xlabel="Epoch (method-specific budget)",ylabel="Validation RMSE");ax.grid()
+            for ax in list(axes.flat)[len(methods):]:ax.set_visible(False)
+            fig.suptitle("Mean training · separate panel scales · dots mark retained epochs",fontsize=10)
+            save(fig,"training_validation_facets")
+            if "train_RMSE" in history and history.train_RMSE.notna().any():
+                fig,axes=plt.subplots(rows,columns,figsize=(3.1*columns,2.35*rows),squeeze=False,constrained_layout=True)
+                for ax,method in zip(axes.flat,methods):
+                    for _,line in history[history.method==method].groupby(["history_id","source"]):
+                        ax.plot(line.epoch,line.val_RMSE,color=color(method),lw=1.1)
+                        ax.plot(line.epoch,line.train_RMSE,color=color(method),linestyle="--",lw=1)
+                    ax.set(title=method,xlabel="Epoch",ylabel="RMSE");ax.grid()
+                for ax in list(axes.flat)[len(methods):]:ax.set_visible(False)
+                fig.suptitle("Validation (solid) and in-sample TRAIN (dashed)",fontsize=10)
+                save(fig,"training_generalization_facets")
+            if "optimizer_steps" in history:
+                fig,ax=plt.subplots(figsize=(7,4),constrained_layout=True)
+                for method,group in history.dropna(subset=["optimizer_steps"]).groupby("method"):
+                    for _,line in group.groupby(["history_id","source"]):ax.plot(line.optimizer_steps,line.val_RMSE,lw=1,color=color(method),label=method)
+                ax.set(xlabel="Mean optimizer steps (OOF/shape recorded separately)",ylabel="Validation RMSE");ax.grid();ax.legend(fontsize=7,ncol=3)
+                save(fig,"validation_vs_optimizer_steps")
+        if len(auxiliary):
+            phases=auxiliary.phase.unique();fig,axes=plt.subplots(1,len(phases),figsize=(5*len(phases),3.5),squeeze=False,constrained_layout=True)
+            for ax,phase in zip(axes.flat,phases):
+                for (method,identity),line in auxiliary[auxiliary.phase==phase].groupby(["method","history_id"]):
+                    ax.plot(line.epoch,line.objective,color=color(method),lw=1,label=method)
+                ax.set(title=phase,xlabel="Phase epoch",ylabel="Held-out phase objective (see configuration)");ax.grid();ax.legend(fontsize=7)
+            save(fig,"auxiliary_phase_convergence")
+        if "loss" in history and history.loss.notna().any():
+            objective = history.dropna(subset=["loss"])
+            methods = sorted(objective.method.unique())
+            columns = min(4, len(methods))
+            rows = math.ceil(len(methods) / columns)
+            fig, axes = plt.subplots(rows, columns, figsize=(3.1*columns, 2.35*rows),
+                                     squeeze=False, constrained_layout=True)
+            for ax, method in zip(axes.flat, methods):
+                values = objective[objective.method.eq(method)]
+                for _, line in values.groupby(["history_id", "source"]):
+                    line = line.sort_values("epoch")
+                    ax.plot(line.epoch, line.loss, color=color(method), lw=1.1)
+                ax.set(title=method, xlabel="Epoch", ylabel="Recorded training loss")
+                ax.grid()
+            for ax in list(axes.flat)[len(methods):]:
+                ax.set_visible(False)
+            fig.suptitle("Optimizer objectives · method-specific scales", fontsize=10)
+            save(fig, "training_objective_facets")
+
+
 def _render(folder,runs,primary,history,groups,ecdf,coverage,auxiliary,*,smoke=False):
+    render_training(folder, runs, history, auxiliary, smoke=smoke)
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -364,45 +435,6 @@ def _render(folder,runs,primary,history,groups,ecdf,coverage,auxiliary,*,smoke=F
             ax.set_xlabel(primary.capitalize()+" "+metric+(" (raw rating units)" if metric in ("RMSE","MAE","P95AE","P99AE") else ""))
             ax.set_title(("Validation selection" if primary=="val" else "Locked test evaluation")+(" · mean ± outer-split SD" if sd.notna().any() else ""),loc="left")
             save(fig,"rank_"+key)
-        if len(history) and "val_RMSE" in history:
-            methods=history.method.unique();columns=min(4,len(methods));rows=math.ceil(len(methods)/columns)
-            fig,axes=plt.subplots(rows,columns,figsize=(3.1*columns,2.35*rows),squeeze=False,constrained_layout=True)
-            for ax,method in zip(axes.flat,methods):
-                for _,line in history[history.method==method].groupby(["history_id","source"]):
-                    ax.plot(line.epoch,line.val_RMSE,color=color(method),lw=1.1,alpha=.85)
-                    match=runs[(runs.method==method)&(runs.model_seed.astype(str)==str(line.seed.iloc[0]))&(runs.split_seed.astype(str)==str(line.split.iloc[0]))]
-                    if "init_mode" in match:match=match[match.init_mode.astype(str)==str(line.init.iloc[0])]
-                    if method not in ("AutoRec","AEMC-NE"):match=match[match.K==int(line.K.iloc[0])]
-                    if "best_epoch" in match:
-                        chosen=line[line.epoch.isin(match.best_epoch.dropna().unique())]
-                        ax.scatter(chosen.epoch,chosen.val_RMSE,color=color(method),s=18,zorder=3)
-                ax.set(title=method,xlabel="Epoch (method-specific budget)",ylabel="Validation RMSE");ax.grid()
-            for ax in list(axes.flat)[len(methods):]:ax.set_visible(False)
-            fig.suptitle("Mean training · separate panel scales · dots mark retained epochs",fontsize=10)
-            save(fig,"training_validation_facets")
-            if "train_RMSE" in history and history.train_RMSE.notna().any():
-                fig,axes=plt.subplots(rows,columns,figsize=(3.1*columns,2.35*rows),squeeze=False,constrained_layout=True)
-                for ax,method in zip(axes.flat,methods):
-                    for _,line in history[history.method==method].groupby(["history_id","source"]):
-                        ax.plot(line.epoch,line.val_RMSE,color=color(method),lw=1.1)
-                        ax.plot(line.epoch,line.train_RMSE,color=color(method),linestyle="--",lw=1)
-                    ax.set(title=method,xlabel="Epoch",ylabel="RMSE");ax.grid()
-                for ax in list(axes.flat)[len(methods):]:ax.set_visible(False)
-                fig.suptitle("Solid: validation · dashed: in-sample full-context train",fontsize=10)
-                save(fig,"training_generalization_facets")
-            if "optimizer_steps" in history:
-                fig,ax=plt.subplots(figsize=(7,4),constrained_layout=True)
-                for method,group in history.dropna(subset=["optimizer_steps"]).groupby("method"):
-                    for _,line in group.groupby(["history_id","source"]):ax.plot(line.optimizer_steps,line.val_RMSE,lw=1,color=color(method),label=method)
-                ax.set(xlabel="Mean optimizer steps (OOF/shape recorded separately)",ylabel="Validation RMSE");ax.grid();ax.legend(fontsize=7,ncol=3)
-                save(fig,"validation_vs_optimizer_steps")
-        if len(auxiliary):
-            phases=auxiliary.phase.unique();fig,axes=plt.subplots(1,len(phases),figsize=(5*len(phases),3.5),squeeze=False,constrained_layout=True)
-            for ax,phase in zip(axes.flat,phases):
-                for (method,identity),line in auxiliary[auxiliary.phase==phase].groupby(["method","history_id"]):
-                    ax.plot(line.epoch,line.objective,color=color(method),lw=1,label=method)
-                ax.set(title=phase,xlabel="Phase epoch",ylabel="Held-out phase objective (see configuration)");ax.grid();ax.legend(fontsize=7)
-            save(fig,"auxiliary_phase_convergence")
         if len(ecdf):
             selected=ecdf[ecdf.partition==primary]
             fig,ax=plt.subplots(figsize=(7,4),constrained_layout=True)

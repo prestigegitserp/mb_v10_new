@@ -101,7 +101,7 @@ def generate_search_report(root,table,winners,ranked,*,plots=True):
     manifest.update(scope='frozen validation winners plus all scan diagnostics',
         selection_rule='each outer split: mean validation RMSE across model seeds; no global cross-split tuning',
         tables=[dict(path=str(p.relative_to(root/'publication')),sha256=hashlib.sha256(p.read_bytes()).hexdigest()) for p in sorted(tables.rglob('*.csv*'))],
-        figures=[str(p.relative_to(root/'publication')) for p in sorted(figures.glob('*')) if p.suffix in ('.pdf','.svg','.png')],
+        figures=[str(p.relative_to(root/'publication')) for p in sorted(figures.rglob('*')) if p.suffix in ('.pdf','.svg','.png')],
         test_evaluated=False)
     (root/'publication'/'REPORT_MANIFEST.json').write_text(json.dumps(manifest,indent=2,default=str))
     return manifest

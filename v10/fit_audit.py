@@ -120,6 +120,14 @@ def render(folder, frames, *, smoke=False):
                 fig.colorbar(image, ax=ax, shrink=.65)
             fig.suptitle('Ridge coefficients · recorded fits')
             _save(fig, folder, 'ridge_coefficients', smoke)
+        if not summary.empty:
+            names = summary.method + ' · ' + summary.fit_kind.str.replace('_', ' ')
+            counts = pd.crosstab(names, summary.status)
+            fig, ax = plt.subplots(figsize=(7.1, max(3.2, .30*len(counts)+1.4)), constrained_layout=True)
+            counts.plot.barh(stacked=True, ax=ax, width=.68)
+            ax.set(xlabel='Recorded fits', ylabel='', title='Training and Validation fit decisions')
+            ax.legend(fontsize=7, ncol=2, loc='best', title=None)
+            _save(fig, folder, 'ridge_fit_decisions', smoke)
         penalties = paths[paths.stage.eq('penalty_crossfit')]
         if not penalties.empty:
             fig, ax = plt.subplots(figsize=(7, 3.8), constrained_layout=True)

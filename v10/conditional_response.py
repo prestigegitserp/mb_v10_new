@@ -105,12 +105,13 @@ def fit_design(x, point, low, high, truth, pairs, width, *, local=False, nested=
     """Fit an optional bounded shift on VALIDATION only. Return weights and diagnostics."""
     y = truth.double().cpu()
     x, point, low, high = (value.double().cpu() for value in (x, point, low, high))
-    if len(y) < 8*x.shape[1]:
-        return None, dict(status='SMALL_VALIDATION', validation_pairs=len(y), test_used=False)
+    sample = dict(validation_pairs=len(y), design_columns=x.shape[1], min_validation_pairs=8*x.shape[1])
+    if len(y) < sample['min_validation_pairs']:
+        return None, dict(status='SMALL_VALIDATION', **sample, test_used=False)
     fold = _folds(pairs)
     sizes = torch.bincount(fold, minlength=FOLDS)
     if int(sizes.min()) < x.shape[1]:
-        return None, dict(status='SMALL_VALIDATION_FOLD', validation_pairs=len(y), fold_sizes=sizes.tolist(), test_used=False)
+        return None, dict(status='SMALL_VALIDATION_FOLD', **sample, fold_sizes=sizes.tolist(), test_used=False)
     error = y-point
     if not all(torch.isfinite(t).all() for t in (x, error, low, high)):
         raise FloatingPointError('Nonfinite conditional response data')
@@ -159,7 +160,7 @@ def fit_design(x, point, low, high, truth, pairs, width, *, local=False, nested=
             weights = None
     status = ('HOLD_ACCEPTED' if hold is not None else 'VALIDATION_SELECTED') if weights is not None else (
         'HOLD_IDENTITY' if used and hold is not None else 'IDENTITY')
-    return weights, dict(status=status, validation_pairs=len(y),
+    return weights, dict(status=status, **sample,
                          raw_val_RMSE=raw**.5, crossfit_val_RMSE=(audited_score if used else raw)**.5,
                          penalty=chosen if weights is not None else None, candidate_penalty=chosen if used else None,
                          coefficients=attempted, candidate_crossfit_RMSE={str(p):v**.5 for p,v in scores.items()},
