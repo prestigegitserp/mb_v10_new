@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -53,6 +54,33 @@ def test_covariance_router_has_a_bounded_gate_for_dependent_views():
     assert ((a*b-c.square())>0).all()
     gate,_ = router(features,torch.randn(40))
     assert ((0<=gate)&(gate<=1)).all()
+
+
+def test_covariance_router_expert_monitor_uses_only_train(tmp_path):
+    from v10.training import fit_router
+
+    d = data()
+    # The outer selection split is deliberately unavailable. Both the expert
+    # monitors and the covariance gate must still be trainable from TRAIN.
+    d.val_users = d.val_items = d.val_ratings_raw = None
+    candidate = dict(revision_candidates('ml-100k',ModelConfig(method='Method2')))['redesign_anchored']
+    cfg = replace(candidate, latent_dim=5, hidden_dim=8, steps_per_epoch=1, max_epochs=1,
+                  eval_every=1, router_expert_epochs=1, router_epochs=1, batch_size=64,
+                  warmup_steps=1, spectral_rank=3)
+    model = instantiate(d,cfg,11,'cpu')
+    model._v8_artifact_dir = str(tmp_path)
+    calls = []
+
+    def evaluate(expert, subset, role, **kwargs):
+        assert role == 'val' and subset.val_ratings_raw is not None
+        calls.append(len(subset.val_users))
+        point = expert.predict_raw_pairs(subset,subset.val_users,subset.val_items)
+        return {'RMSE': float((point-subset.val_ratings_raw).square().mean().sqrt())}
+
+    api = SimpleNamespace(MetricConfig=lambda **kwargs:None,evaluate_publication_model=evaluate)
+    audit = fit_router(api,model,d)
+    assert len(calls) == cfg.router_folds
+    assert not audit['validation_used'] and model.router.fitted.item()
 
 
 def test_interpolated_transport_is_bounded_and_anchored():
