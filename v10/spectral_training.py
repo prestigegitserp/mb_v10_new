@@ -42,6 +42,12 @@ def innovation_views(model, data, users, items, width, *, co_rating=False):
     if model.kernel_settings:
         kernel = model.kernel_history(data, users, items)-.5*(means[0]+means[1])[:, None]
         evidence = torch.cat((evidence, kernel), -1)
+    if model.factor_rank:
+        factor = model.factor_forecast(users, items)-.5*(means[0]+means[1])
+        evidence = torch.cat((evidence, factor[:, None]), -1)
+    if model.support_interactions:
+        support = torch.stack((model.user_support[users], model.item_support[items]), -1)
+        evidence = torch.cat((evidence, support), -1)
     return evidence
 
 
@@ -50,8 +56,9 @@ def out_of_fold_views(data, config, inverse, *, membership=None, audit=None):
     device = data.train_users.device
     membership = fold_membership(inverse) if membership is None else membership
     folds = int(membership.max())+1
-    innovation = bool(config.spectral_innovation_weight)
-    n_views = 4+4*config.co_rating_innovation+2*config.kernel_history if innovation else 2
+    innovation = bool(config.spectral_innovation_weight or config.context_anchor)
+    n_views = (4+4*config.co_rating_innovation+2*config.kernel_history+bool(config.factor_history_rank)
+               +2*config.innovation_support_interactions) if innovation else 2
     views = torch.empty((len(membership), n_views), dtype=data.train_ratings_raw.dtype)
     users, items, ratings = (getattr(data, 'train_'+name).detach().cpu()
                              for name in ('users', 'items', 'ratings_raw'))
@@ -80,5 +87,7 @@ def out_of_fold_views(data, config, inverse, *, membership=None, audit=None):
                 _, user_kernel, item_kernel = model._kernel_history
                 record['kernel_directions'] = [dict(direction='user_profile', **user_kernel.summary()),
                                                dict(direction='item_profile', **item_kernel.summary())]
+            if config.factor_history_rank:
+                record['factor_history'] = model.factor_audit()
             audit.append(record)
     return views.to(device)

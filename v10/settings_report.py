@@ -54,6 +54,11 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "spectral_innovation_weight", "spectral_innovation_folds", "learned_innovation_gate", "innovation_proposal_weight",
                 "innovation_anchor_ridge", "co_rating_innovation",
                 "kernel_history", "kernel_history_ridge", "kernel_history_landmarks", "kernel_history_exposure",
+                "tangent_robust_scale", "router_covariance", "router_cross_risk", "radius_degree_precision",
+                "moment_coordinates", "posterior_variance_mix", "smooth_transport_reference",
+                "factor_history_rank", "factor_history_ridge", "factor_history_iterations",
+                "innovation_support_interactions", "innovation_offset_strength",
+                "context_anchor", "context_anchor_scale", "context_anchor_ridge",
                 "probability_fit", "joint_probability_weight", "joint_probability_cap", "ordinal_law")
 
 
@@ -79,8 +84,8 @@ def collect(base, args):
         method8=dict(v.method8),
     )
     try:
-        from vendor_method10.method10 import Method10Config
-        settings["method8"] = asdict(Method10Config(**v.method8))
+        from .method8 import configuration
+        settings["method8"] = asdict(configuration(v.method8))
     except Exception:
         pass
     return settings
@@ -102,7 +107,7 @@ def _markdown(s):
         out.append("|---" * (len(s["methods_1_7"]) + 1) + "|")
         for key in keys:
             out.append(f"| {key} | " + " | ".join(str(c.get(key)) for c in s["methods_1_7"].values()) + " |")
-    out += ["", "**Method8** (unchanged original Method10 objective): " +
+    out += ["", "**Method8**: " +
             ", ".join(f"{k}={v}" for k, v in s["method8"].items()), "",
             "Search jobs may change these values; the selected values of each winner are in "
             "`search/best_configurations.json` and `final_locked_test_all.csv` (config_key)."]

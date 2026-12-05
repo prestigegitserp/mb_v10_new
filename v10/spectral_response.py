@@ -71,6 +71,17 @@ class SpectralResponse(nn.Module):
         self.neighbors = config.spectral_neighbors
         self.kernel_settings = dict(ridge=config.kernel_history_ridge, exposure=config.kernel_history_exposure,
                                     landmarks=config.kernel_history_landmarks) if config.kernel_history else None
+        self.factor_rank = min(num_users, num_items, config.factor_history_rank)
+        self.factor_ridge = config.factor_history_ridge
+        self.factor_iterations = config.factor_history_iterations
+        self.support_interactions = config.innovation_support_interactions
+        if self.factor_rank:
+            self.register_buffer('user_factors', torch.zeros(num_users, self.factor_rank))
+            self.register_buffer('item_factors', torch.zeros(num_items, self.factor_rank))
+            self.register_buffer('factor_fit_trace', torch.zeros(self.factor_iterations, 2, dtype=torch.float64))
+        if self.support_interactions:
+            self.register_buffer('user_support', torch.zeros(num_users))
+            self.register_buffer('item_support', torch.zeros(num_items))
         self._local = None
         self._co_rating = None
         self._kernel_history = None
@@ -101,7 +112,8 @@ class SpectralResponse(nn.Module):
         users, items, ratings = _train_arrays(data)
         nu, ni = data.num_users, data.num_items
         mean, bu, bi = _biases(users, items, ratings, nu, ni)
-        signals = self._signals(data, ratings, ratings-mean-bu[users]-bi[items])
+        residual = ratings-mean-bu[users]-bi[items]
+        signals = self._signals(data, ratings, residual)
         with threadpool_limits(limits=min(4, torch.get_num_threads()), user_api='blas'):
             uc, idc, up = _fit_view(users, items, signals, (nu, ni), self.rank, self.ridge, 41, self.degree_penalty)
             ic, udc, ip = _fit_view(items, users, signals, (ni, nu), self.rank, 1.5*self.ridge, 42, self.degree_penalty)
@@ -112,7 +124,28 @@ class SpectralResponse(nn.Module):
         if self.neighbors:
             self.user_projection.copy_(torch.from_numpy(up))
             self.item_projection.copy_(torch.from_numpy(ip))
+        if self.factor_rank:
+            from .factor_history import fit_factor_history
+            u, i, trace = fit_factor_history(users, items, residual, (nu, ni), self.factor_rank,
+                                             self.factor_ridge, self.factor_iterations)
+            self.user_factors.copy_(torch.from_numpy(u))
+            self.item_factors.copy_(torch.from_numpy(i))
+            self.factor_fit_trace.copy_(torch.from_numpy(trace))
+        if self.support_interactions:
+            self.user_support.copy_(torch.from_numpy(np.log1p(np.bincount(users, minlength=nu)))/8.)
+            self.item_support.copy_(torch.from_numpy(np.log1p(np.bincount(items, minlength=ni)))/8.)
         self.fitted.fill_(True)
+
+    def factor_forecast(self, users, items):
+        bias = self.center+self.user_bias[users]+self.item_bias[items]
+        return bias+pair_dot(self.user_factors, self.item_factors, users, items)
+
+    def factor_audit(self):
+        if not self.factor_rank:
+            return []
+        return [dict(iteration=idx+1, rank=self.factor_rank, ridge=self.factor_ridge,
+                     fit_RMSE=rmse, penalized_objective=objective)
+                for idx, (rmse, objective) in enumerate(self.factor_fit_trace.cpu().tolist())]
 
     def clear_cache(self):
         self._local = None

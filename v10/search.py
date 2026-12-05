@@ -30,6 +30,7 @@ def build_jobs(pub, base, ks, mode="hybrid"):
     if base.v8.search_profile == 'paper-replay':
         return paper_replay_jobs(base)
     from .candidates import EXPERIMENTAL_READOUTS, archived_controls, archived_model, audited_trials
+    from .revision_candidates import MOVIELENS, revision_candidates, method8_revision
     from .config import ModelConfig
     from .lineage import historical_records
     from v10.core9.selection import fingerprint_config
@@ -84,6 +85,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
             anchor = archived_model(original, control)
             source_tag = control['source_tag'].split('__')[0]
             model_trial(method, 'v100x_' + source_tag, anchor)
+        for name, model in revision_candidates(base.data.dataset, anchor):
+            model_trial(method, 'v110_'+name, model)
         for rank, (name, variant) in enumerate(audited_trials(base.data.dataset, anchor)):
             exploratory_1m = base.data.dataset == 'ml-1m' and name.startswith('quadratic_')
             prefix = 'experimental' if name in EXPERIMENTAL_READOUTS or exploratory_1m else 'v104'
@@ -189,6 +192,12 @@ def build_jobs(pub, base, ks, mode="hybrid"):
                 model_trial(method,"autorec_context",replace(original,autorec_context=True))
 
     if "Method8" in base.methods:
+        if base.data.dataset in MOVIELENS:
+            for name, regularized in (('redesign', False), ('redesign_regularized', True)):
+                c = copy.deepcopy(base)
+                c.methods = ('Method8',)
+                c.v8.method8 = method8_revision(base.data.dataset, c.v8.method8, regularized=regularized)
+                insert(f'v110_{name}__Method8', c)
         widths = (128, 256) if base.data.dataset == 'ml-1m' else (64, 128)
         controls8 = (('incumbent_lr', dict(lr=.003)),
                      ('compact_decoder', dict(lr=.003, hidden_dim=widths[0], decoder_dim=64)),
@@ -281,10 +290,17 @@ def build_jobs(pub, base, ks, mode="hybrid"):
         # so it competes after the established candidates (inside paper budgets).
         return (0 if tag.startswith('default__') else .25 if tag.startswith('optimized__')
                 else .30 if tag.startswith('v100x_')
+                else .33 if tag.startswith('v110_redesign_anchored__')
+                else .51 if tag == 'v110_redesign__Method6'
+                else .35 if tag.startswith('v110_redesign__')
                 else .40 if tag == 'v7_incumbent__Method6' and base.data.dataset == 'ml-100k'
+                else .41 if tag.startswith('v104_') and tag.endswith((
+                    '_transport_weight_zero__Method6', '_transport_weight_high__Method6',
+                    '_no_transport__Method6', '_balanced_loss__Method6', '_no_transport_balanced_loss__Method6'))
                 else .45 if tag.startswith('paper_penalties=')
                 else .46 if tag.startswith('v109_') and '_kernel_anchor__' in tag
                 else .49 if tag.startswith('v108_')
+                else .495 if tag.startswith('v110_')
                 else .50 if tag.startswith(('v104_', 'v109_'))
                 else 1 if tag.startswith('v7_incumbent__')
                 else 8.7 if tag.startswith('autorec_context__')
@@ -487,6 +503,7 @@ def _modern_grid(pub, base, ks, mode="hybrid"):
 
 
 def ablations(base):
+    from .revision_candidates import MECHANISM_CUTS
     changes = {
         "Method1": {"no_cavity":dict(tangent_cavity=False), "no_information_filter": dict(information_filter=False),
                     "no_gradient_surgery": dict(gradient_surgery=False),
@@ -525,6 +542,13 @@ def ablations(base):
     for method in changes:
         changes[method].update(additions[method])
         model = base.v8.models[method]
+        if method != 'Method2' or model.router_covariance:
+            cut, options = MECHANISM_CUTS[method]
+            changes[method][cut] = options
+        if model.context_anchor:
+            changes[method]['train_anchor_only'] = dict(context_anchor_scale=0.)
+            changes[method]['without_train_context_anchor'] = dict(context_anchor=False, spectral_response=False,
+                                                                    spectral_neighbors=False)
         if base.v8.models[method].support_readout_strength:
             changes[method]['no_support_readout'] = dict(support_readout_strength=0.)
         if base.v8.models[method].adaptive_view_readout:
@@ -563,8 +587,8 @@ def ablations(base):
                 changes[method]['no_kernel_history'] = dict(kernel_history=False)
         changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False,
                                                          conditional_response=False,
-                                                         spectral_response=bool(model.joint_spectral_weight or model.spectral_innovation_weight),
-                                                         spectral_neighbors=bool(model.spectral_neighbors and model.spectral_innovation_weight))
+                                                         spectral_response=bool(model.joint_spectral_weight or model.spectral_innovation_weight or model.context_anchor),
+                                                         spectral_neighbors=bool(model.spectral_neighbors and (model.spectral_innovation_weight or model.context_anchor)))
         if base.v8.models[method].lineage=='v8':
             changes[method]['no_adaptive_reliability']=dict(adaptive_readout=False)
             changes[method]['no_geometry_calibration']=dict(calibrate_geometry=False)
@@ -602,11 +626,26 @@ def ablations(base):
             cfg.methods = (method,)
             for key, value in values.items():
                 setattr(cfg.v8.models[method], key, value)
-            if not cfg.v8.models[method].spectral_innovation_weight:
-                cfg.v8.models[method].innovation_proposal_weight = 0.
-                cfg.v8.models[method].innovation_anchor_ridge = 0.
-                cfg.v8.models[method].co_rating_innovation = False
-                cfg.v8.models[method].kernel_history = False
+            changed = cfg.v8.models[method]
+            if not changed.spectral_response:
+                changed.context_anchor = False
+            if not changed.spectral_innovation_weight:
+                changed.innovation_proposal_weight = changed.innovation_anchor_ridge = changed.innovation_offset_strength = 0.
+                changed.co_rating_innovation = changed.kernel_history = changed.innovation_support_interactions = False
+                changed.factor_history_rank = 0
+            if not changed.innovation_anchor_ridge:
+                changed.innovation_support_interactions = False
+            if not changed.context_radius:
+                changed.radius_degree_precision = 0.
+            if not changed.router_context_only or changed.router_counts_only:
+                changed.router_covariance = False
+                if method == 'Method2' and changed.context_anchor:
+                    changed.context_anchor = False
+                    changed.spectral_response = changed.spectral_neighbors = False
+            if not changed.project_moments or not changed.signed_moments:
+                changed.moment_coordinates = False
+            if not changed.conditional_reference or changed.hard_transport_balance:
+                changed.smooth_transport_reference = False
             # Cutting a parent representation also removes its dependent readout;
             # disclose the resulting config in the ablation provenance table.
             if (method=="Method7" and not cfg.v8.models[method].identity_history) or (method=="Method3" and not cfg.v8.models[method].context_radius):
@@ -619,12 +658,16 @@ def ablations(base):
         for tag,overrides in (("geometry_only",dict(readout_mode="geometric", conditional_response=False,
                                                   spectral_response=False, spectral_neighbors=False,
                                                   joint_spectral_weight=0., spectral_innovation_weight=0., innovation_proposal_weight=0.,
-                                                  innovation_anchor_ridge=0., co_rating_innovation=False, kernel_history=False)),
+                                                  innovation_anchor_ridge=0., co_rating_innovation=False, kernel_history=False,
+                                                  factor_history_rank=0, innovation_support_interactions=False,
+                                                  innovation_offset_strength=0.)),
                               ("decoder_only_null",dict(readout_mode="decoder")),
                               ("fixed_readout_gate",dict(readout_mode="coupled",readout_count_adaptive=False)),
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
             cfg=copy.deepcopy(base);cfg.methods=(method,)
             for key,value in overrides.items():setattr(cfg.v8.models[method],key,value)
+            if not cfg.v8.models[method].spectral_response:
+                cfg.v8.models[method].context_anchor = False
             if cfg.v8.models[method].readout_mode == 'geometric':
                 cfg.v8.models[method].loo_reconstruction_weight = 0.
             if vars(cfg.v8.models[method])!=vars(current):result.append((method+"__"+tag,cfg))
@@ -646,7 +689,16 @@ def ablations(base):
                                               'linear_rating_history', 'no_conditional_response', 'no_spectral_response',
                                               'no_local_spectral', 'no_joint_probability', 'no_joint_spectral',
                                               'fixed_innovation_gate', 'no_spectral_innovation', 'no_innovation_proposal_loss',
-                                              'no_train_anchor', 'no_co_rating', 'no_kernel_history')]
+                                              'no_train_anchor', 'no_co_rating', 'no_kernel_history',
+                                              'train_anchor_only', 'without_train_context_anchor',
+                                              *(name for name, _ in MECHANISM_CUTS.values()))]
+    if 'Method8' in base.methods and 'masked_pairs' in base.v8.method8:
+        for tag, options in [('full', {}), ('no_exposure_channel', {'exposure_channel':False}),
+                             ('only_fused_loss', {'directional_loss':0.})]:
+            cfg = copy.deepcopy(base)
+            cfg.methods = ('Method8',)
+            cfg.v8.method8.update(options)
+            result.append(('Method8__'+tag, cfg))
     return result
 
 

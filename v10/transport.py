@@ -14,6 +14,19 @@ from scipy.optimize import minimize, linprog, brentq, Bounds, LinearConstraint
 from scipy.special import betainc, softmax
 
 
+def neighboring_cells(degree, baseline, gain, baseline_bins, gain_bins):
+    """Interpolate adjacent conditional CDFs within the same degree stratum."""
+    x = (baseline*baseline_bins-.5).clamp(0, baseline_bins-1)
+    y = (gain*gain_bins-.5).clamp(0, gain_bins-1)
+    bx, by = x.floor().long(), y.floor().long()
+    cx, cy = (bx+1).clamp(max=baseline_bins-1), (by+1).clamp(max=gain_bins-1)
+    dx, dy = x-bx, y-by
+    cells = degree[:, None]*baseline_bins*gain_bins+torch.stack(
+        (bx*gain_bins+by, bx*gain_bins+cy, cx*gain_bins+by, cx*gain_bins+cy), -1)
+    weights = torch.stack(((1-dx)*(1-dy), (1-dx)*dy, dx*(1-dy), dx*dy), -1)
+    return cells, weights
+
+
 def _constraints(nodes, anchors, margin):
     width = np.diff(nodes)
     middle = 0.5*(nodes[1:]+nodes[:-1])
@@ -176,7 +189,7 @@ class AngularTransport(nn.Module):
         bank = (self.reference_cdf if reference is None else reference)[view]
         return bank[group, j]+t*(bank[group, j+1]-bank[group, j])
 
-    def anchored_residual(self, cosine, p, base, lo, hi, view, group, reference, values=None):
+    def anchored_residual(self, cosine, p, base, lo, hi, view, group, reference, values=None, *, cell_weights=None):
         """Monotone bounded residual with an exact zero-cosine anchor.
 
         An empirical CDF need not have F(0)=.5. Center at Q_p(F(0)) and
@@ -184,8 +197,12 @@ class AngularTransport(nn.Module):
         The separate gain-weighted balancing step supplies the head's finite
         reference moment; the spline integral alone is insufficient for it.
         """
-        value = self.quantile(self.angular_cdf(cosine, view, group, reference), p, values)
-        neutral = self.quantile(self.angular_cdf(torch.zeros_like(cosine), view, group, reference), p, values)
+        def cdf(position):
+            if cell_weights is None:
+                return self.angular_cdf(position, view, group, reference)
+            return (self.angular_cdf(position[:, None], view, group, reference)*cell_weights).sum(-1)
+        value = self.quantile(cdf(cosine), p, values)
+        neutral = self.quantile(cdf(torch.zeros_like(cosine)), p, values)
         delta = value-neutral
         eps = torch.finfo(value.dtype).eps
         score = torch.where(delta >= 0, delta/(1-neutral).clamp_min(eps), delta/neutral.clamp_min(eps)).clamp(-1, 1)

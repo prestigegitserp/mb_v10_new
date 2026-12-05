@@ -216,17 +216,18 @@ def _train_mean(pub, model, data, trace):
     aligned_sampler = None
     oof_folds = 0
     feature_folds = []
-    if cfg.joint_spectral_weight or cfg.spectral_innovation_weight:
+    train_anchor = model.context_ridge if cfg.context_anchor else model.innovation if cfg.innovation_anchor_ridge else None
+    if cfg.joint_spectral_weight or cfg.spectral_innovation_weight or cfg.context_anchor:
         from .spectral_training import FoldAlignedSampler, out_of_fold_views
-        if cfg.spectral_innovation_weight:
+        if cfg.spectral_innovation_weight or cfg.context_anchor:
             aligned_sampler = FoldAlignedSampler(sampler.inverse, cfg.spectral_innovation_folds)
         membership = aligned_sampler.membership if aligned_sampler is not None else None
         oof_folds = aligned_sampler.n_folds if aligned_sampler is not None else min(5, sampler.size)
         spectral_prior = out_of_fold_views(data, cfg, sampler.inverse, membership=membership, audit=feature_folds)
         if recovery.payload is None:
             model.spectral.fit(data)
-            if cfg.innovation_anchor_ridge:
-                model.innovation.fit_anchor(spectral_prior, data.train_ratings_raw, width=model.width, midpoint=model.mid)
+            if train_anchor is not None:
+                train_anchor.fit_anchor(spectral_prior, data.train_ratings_raw, width=model.width, midpoint=model.mid)
     fixed_epochs = getattr(model, '_v104_fixed_epochs', False)
     calibrated_selection = (cfg.checkpoint_response_fit and not fixed_epochs
                             and not getattr(model, '_v108_base_mean_selection', False))
@@ -310,7 +311,7 @@ def _train_mean(pub, model, data, trace):
                 model.clear_cache()
                 full_h=model.history()
                 full_state=model.prepare(full_h)
-                if spectral_prior is None:
+                if spectral_prior is None or cfg.context_anchor:
                     full_pred = model.predict(full_h, full_state, data.train_users, data.train_items)[0]
                 else:
                     full_pred = model.member_predictions(full_h, full_state, data.train_users,
@@ -411,7 +412,7 @@ def _train_mean(pub, model, data, trace):
     objective = 'masked query MSE'
     if cfg.innovation_proposal_weight:
         objective += ' with auxiliary neural proposal MSE'
-    if cfg.innovation_anchor_ridge:
+    if train_anchor is not None:
         objective += ' around a ridge anchor fitted on pair-held-out TRAIN features'
     if cfg.joint_probability_weight and cfg.prediction_weight:
         objective += ' and probabilistic score'
@@ -420,9 +421,9 @@ def _train_mean(pub, model, data, trace):
     elif cfg.full_history_weight:
         objective += ' plus labelled full-TRAIN reconstruction'
     ridge_audit = {}
-    if cfg.innovation_anchor_ridge:
-        ridge_audit = model.innovation.anchor_diagnostics(spectral_prior, data.train_ratings_raw, width=model.width,
-                                                           midpoint=model.mid, membership=aligned_sampler.membership)
+    if train_anchor is not None:
+        ridge_audit = train_anchor.anchor_diagnostics(spectral_prior, data.train_ratings_raw, width=model.width,
+                                                      midpoint=model.mid, membership=aligned_sampler.membership)
     return dict(best_epoch=best_epoch, best_val_RMSE=best, history=history,
                 checkpoint_selection=('fixed_epoch' if fixed_epochs else
                                       'calibrated_validation_rmse' if calibrated_selection else 'raw_validation_rmse'),
@@ -439,7 +440,8 @@ def _train_mean(pub, model, data, trace):
                 radius_block_targets_seen=radius_updates*len(data.train_users),
                 encoder_weight_decay=decay,
                 realized_encoder_direct_shrinkage=1-(1-cfg.lr*decay)**step_count,
-                v109_train_fits=dict(role='TRAIN', anchor=ridge_audit, fold_features=feature_folds),
+                v109_train_fits=dict(role='TRAIN', anchor=ridge_audit, fold_features=feature_folds,
+                                     factor_full_fit=model.spectral.factor_audit() if cfg.factor_history_rank else []),
                 elapsed_sec=time.perf_counter()-start)
 
 
@@ -469,7 +471,21 @@ def fit_router(pub, model, data):
     total_steps = 0
     for fold in range(folds):
         held = fold_index == fold
-        subset = _training_subset(data, ~held)
+        keep = ~held
+        if cfg.router_covariance:
+            # Experts used for cross-fitting choose an epoch within their own
+            # TRAIN complement. Their monitor never uses the study Validation.
+            pool = torch.unique(inverse[keep])
+            if len(pool) < 2:
+                raise ValueError('Covariance routing needs at least two complement pairs')
+            order = torch.randperm(len(pool), generator=rng).to(pool.device)
+            monitor_ids = pool[order[:max(1, len(pool)//14)]]
+            monitor = torch.isin(inverse, monitor_ids)
+            subset = _training_subset(data, keep & ~monitor)
+            for part in ('users', 'items', 'ratings_raw'):
+                setattr(subset, 'val_'+part, getattr(data, 'train_'+part)[monitor])
+        else:
+            subset = _training_subset(data, keep)
         fcfg = replace(cfg, router_enabled=False,
                        max_epochs=min(cfg.max_epochs, cfg.router_expert_epochs))
         expert = instantiate(subset, fcfg, model.model_seed+1009*(fold+1), pairs.device)
@@ -488,10 +504,17 @@ def fit_router(pub, model, data):
         with torch.no_grad():
             h, s = expert.eval_state()
             u, i = data.train_users[held], data.train_items[held]
-            p1, p2 = expert.experts(h, s, u, i)
+            if cfg.context_anchor:
+                p1, p2, _ = expert.anchored_experts(h, s, u, i)
+            else:
+                p1, p2 = expert.experts(h, s, u, i)
             oof[held] = torch.stack([p1, p2], -1)
             features[held] = expert.routing_features(h, u, i, p1, p2)
         del expert
+    if cfg.router_covariance:
+        from .covariance_router import fit_risk_covariance
+        return fit_risk_covariance(model, features, oof, data.train_ratings_raw, data.train_users,
+                                   folds, total_steps, rng)
     model.eval()
     with torch.no_grad():
         # Hold out users for router fitting diagnostics; no IDs enter its inputs.

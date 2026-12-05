@@ -20,6 +20,7 @@ from .numerics import (unit, sphere_exp, bounded_residual, smooth_gain,
                        spectral_filter, conjugate_gradient,
                        signed_moment_projection, gaussian_bilinear_moments, residual_balance)
 from .numerics import signed_moment_priority_projection
+from .numerics import feasible_moment_coordinates
 from .transport import AngularTransport
 from .laws import mean_tilt, ordinal_interval_mixture, ordinal_nll, mixture_variance
 from .readout import context_mean
@@ -84,6 +85,9 @@ class BaseModel(nn.Module):
         if cfg.spectral_response:
             from .spectral_response import SpectralResponse
             self.spectral = SpectralResponse(self.nu, self.ni, cfg)
+        if cfg.context_anchor:
+            from .innovation import SpectralInnovation
+            self.context_ridge = SpectralInnovation(learned=False, anchor_ridge=cfg.context_anchor_ridge)
         if cfg.support_readout_strength:
             self.support_readout = nn.Parameter(torch.zeros(8))
         if cfg.adaptive_view_readout and cfg.readout_mode != 'geometric':
@@ -170,8 +174,24 @@ class BaseModel(nn.Module):
             return h, state
         return self._eval_cache
 
-    def response_values(self, h, state, u, i):
+    def _context_evidence(self, u, i, spectral_prior):
+        if spectral_prior is not None:
+            return spectral_prior
+        if self.training:
+            raise RuntimeError('Context residual training needs the held-pair ridge forecasts')
+        from .spectral_training import innovation_views
+        return innovation_views(self.spectral, self._data, u, i, self.width)
+
+    def _point_forecast(self, h, state, u, i, spectral_prior=None):
         raw, details = self.predict(h, state, u, i)
+        if self.cfg.context_anchor:
+            evidence = self._context_evidence(u, i, spectral_prior)
+            raw, anchor = self._anchored_prediction(h, u, i, raw, evidence)
+            details = {**details, 'train_ridge_anchor': anchor}
+        return raw, details
+
+    def response_values(self, h, state, u, i):
+        raw, details = self._point_forecast(h, state, u, i)
         if self.cfg.response_shrinkage and bool(self.response_fitted):
             from .response import baseline, transform
             raw = transform(raw, baseline(self, h, u, i), self.response_scale, self.lo, self.hi)
@@ -244,8 +264,20 @@ class BaseModel(nn.Module):
         self._last_prior_terms=dict(zip(recorded,values))
         return penalty
 
-    def loss_for_targets(self, h, state, u, i, y):
-        pred, _ = self.predict(h, state, u, i)
+    def _anchored_prediction(self, h, u, i, raw, evidence):
+        center = self.context_ridge.anchor_point(evidence, self.width, self.mid).clamp(self.lo, self.hi)
+        delta = ((raw-self.base(h,u,i))/(.25*self.width)).tanh()
+        slack = torch.where(delta >= 0, self.hi-center, center-self.lo)
+        cu, ci = h.user_counts[u], h.item_counts[i]
+        trust = (cu/(cu+self.cfg.count_tau)*ci/(ci+self.cfg.count_tau)).sqrt()
+        return center+self.cfg.context_anchor_scale*trust*slack*delta, center
+
+    def loss_for_targets(self, h, state, u, i, y, *, spectral_prior=None):
+        pred, details = self._point_forecast(h, state, u, i, spectral_prior)
+        anchor_parts = {}
+        if self.cfg.context_anchor:
+            anchor = details['train_ridge_anchor']
+            anchor_parts['train_anchor_only_RMSE'] = float((anchor-y).square().mean().detach().sqrt())
         lp = ((pred-y)/self.width).square().mean()
         aux=self.common_prior(state)
         prior=aux
@@ -253,7 +285,7 @@ class BaseModel(nn.Module):
         if self.cfg.mechanism_auxiliary_weight:
             aux=aux+self.cfg.mechanism_auxiliary_weight*self.auxiliary(h,state,u,i,y)
         return lp, aux, {"L_pred": float(lp.detach()), "L_auxiliary": float(aux.detach()),
-                         "L_mechanism_auxiliary":float((aux-prior).detach()),**self._last_prior_terms,
+                         "L_mechanism_auxiliary":float((aux-prior).detach()),**self._last_prior_terms, **anchor_parts,
                          "masked_target_RMSE": float((pred-y).square().mean().detach().sqrt())}
 
     def auxiliary(self, h, state, u, i, y):
@@ -262,7 +294,7 @@ class BaseModel(nn.Module):
     @torch.no_grad()
     def diagnostics(self, data, u, i):
         h, state = self.eval_state()
-        prediction, extra = self.predict(h, state, u, i)
+        prediction, extra = self.response_values(h, state, u, i) if self.cfg.context_anchor else self.predict(h, state, u, i)
         out = {"v8_range_violation": float((F.relu(self.lo-prediction)+F.relu(prediction-self.hi)).max()),
                "v8_prediction_std": float(prediction.std(unbiased=False)),
                "v8_parameter_count_total": sum(p.numel() for p in self.parameters())}
@@ -298,14 +330,23 @@ class Method1(BaseModel):
         eye=torch.eye(self.k,device=z.device,dtype=z.dtype)
         tangent=eye-q[..., :,None]*q[...,None,:]
         rows=decoder(counterparts)
-        gram=sum_outer(rows,owners,entities,self.cfg.batch_size)
+        robust = self.cfg.tangent_robust_scale
+        if robust:
+            error = target-radius[owners]*(rows*q[owners]).sum(-1)
+            weight = torch.rsqrt(1+(error.detach()/robust).square())
+            information_rows = rows*weight.sqrt()[:, None]
+            score_rows = rows*(target*weight)[:, None]
+        else:
+            information_rows = rows
+            score_rows = rows*target[:, None]
+        gram=sum_outer(information_rows,owners,entities,self.cfg.batch_size)
         scale = (torch.bincount(owners,minlength=entities).to(z.dtype).clamp_min(1)
                  if self.cfg.cavity_degree_normalization else z.new_ones(entities))
         gram=gram/scale[:,None,None]
         info=radius.square()[...,None,None]*(tangent@gram@tangent)
         if self.cfg.information_filter:v=spectral_filter(info.detach(),v,self.cfg.information_ridge)
         if self.cfg.tangent_cavity:
-            score=scatter_sum(rows*target[:,None],owners,entities)/scale[:,None]-radius[:,None]*(gram@q.unsqueeze(-1)).squeeze(-1)
+            score=scatter_sum(score_rows,owners,entities)/scale[:,None]-radius[:,None]*(gram@q.unsqueeze(-1)).squeeze(-1)
             rhs=radius[:,None]*(tangent@score.unsqueeze(-1)).squeeze(-1)
             cavity=torch.linalg.solve(info+self.cfg.information_ridge*eye,rhs.unsqueeze(-1)).squeeze(-1)
             v=v+self.cfg.cavity_strength*cavity
@@ -344,12 +385,6 @@ class RiskRouter(nn.Module):
     def __init__(self, cfg):
         super().__init__()
         width=11 if cfg.router_context_only and cfg.router_fine_benefit else 8
-        self.heads = nn.ModuleList([nn.Sequential(nn.Linear(width, cfg.router_width), nn.GELU(),
-                                                nn.Linear(cfg.router_width, 1))
-                                    for _ in range(cfg.router_replicates)])
-        for head in self.heads:
-            nn.init.zeros_(head[-1].weight)
-            nn.init.zeros_(head[-1].bias)
         self.register_buffer("center", torch.zeros(width))
         self.register_buffer("scale", torch.ones(width))
         self.register_buffer("target_scale", torch.tensor(1.0))
@@ -358,8 +393,18 @@ class RiskRouter(nn.Module):
         self.register_buffer("strength", torch.tensor(0.0))
         self.register_buffer("fitted", torch.tensor(False))
         self.cfg = cfg
-        self.curvature_heads=nn.ModuleList([nn.Sequential(nn.Linear(8,cfg.router_width),nn.GELU(),nn.Linear(cfg.router_width,1)) for _ in self.heads])
-        self.register_buffer("curvature_scale",torch.tensor(1.))
+        if cfg.router_covariance:
+            from .covariance_router import RiskCovariance
+            self.covariance = RiskCovariance(cfg.router_width, cfg.router_cross_risk)
+        else:
+            self.heads = nn.ModuleList([nn.Sequential(nn.Linear(width, cfg.router_width), nn.GELU(),
+                                                     nn.Linear(cfg.router_width, 1))
+                                        for _ in range(cfg.router_replicates)])
+            for head in self.heads:
+                nn.init.zeros_(head[-1].weight)
+                nn.init.zeros_(head[-1].bias)
+            self.curvature_heads=nn.ModuleList([nn.Sequential(nn.Linear(8,cfg.router_width),nn.GELU(),nn.Linear(cfg.router_width,1)) for _ in self.heads])
+            self.register_buffer("curvature_scale",torch.tensor(1.))
 
     def curvatures(self, features):
         x=(features[..., :8]-self.center[:8])/self.scale[:8]
@@ -374,6 +419,12 @@ class RiskRouter(nn.Module):
         return torch.stack([head(x).squeeze(-1) for head in self.heads])*self.target_scale
 
     def forward(self, features, difference):
+        if self.cfg.router_covariance:
+            covariance = self.covariance(features[..., :8])
+            a, b, c = covariance.unbind(-1)
+            ridge = self.cfg.router_ridge
+            proposed = ((b-c+ridge*self.lambda0)/(a+b-2*c+ridge)).clamp(0, 1)
+            return torch.lerp(self.lambda0, proposed, self.strength), (a+b-2*c).clamp_min(0).sqrt()
         estimates = self.moments(features)
         mean = estimates.mean(0)
         if self.cfg.router_counts_only:
@@ -445,8 +496,7 @@ class Method2(BaseModel):
                             (p1-p2)/self.width, (b-self.mid)/self.width,
                             h.user_features[u, 2], h.item_features[i, 2]], -1)
 
-    def predict(self, h, s, u, i):
-        p1, p2 = self.experts(h, s, u, i)
+    def _risk_mix(self, h, u, i, p1, p2):
         beta = torch.zeros_like(p1)
         if self.cfg.router_enabled and bool(self.router.fitted):
             gate, beta = self.router(self.routing_features(h, u, i, p1, p2), p1-p2)
@@ -455,8 +505,28 @@ class Method2(BaseModel):
         if self.cfg.router_support_shrinkage and bool(self.router.fitted):
             support=(h.user_counts[u]/(h.user_counts[u]+self.cfg.count_tau)*h.item_counts[i]/(h.item_counts[i]+self.cfg.count_tau)).sqrt()
             gate=self.router.lambda0+support*(gate-self.router.lambda0)
-        return self.finish_readout(h,s,u,i,gate*p1+(1-gate)*p2, {"mix_gate": gate, "router_beta": beta,
-                                     "user_view_prediction": p1, "item_view_prediction": p2})
+        return gate*p1+(1-gate)*p2, dict(mix_gate=gate, router_beta=beta,
+                                       user_view_prediction=p1, item_view_prediction=p2)
+
+    def predict(self, h, s, u, i):
+        prediction, details = self._risk_mix(h, u, i, *self.experts(h, s, u, i))
+        return self.finish_readout(h, s, u, i, prediction, details)
+
+    def anchored_experts(self, h, s, u, i, spectral_prior=None):
+        evidence = self._context_evidence(u, i, spectral_prior)
+        a, b = self.experts(h, s, u, i)
+        a = self.finish_readout(h, s, u, i, a, {})[0]
+        b = self.finish_readout(h, s, u, i, b, {})[0]
+        a, center = self._anchored_prediction(h, u, i, a, evidence)
+        b, _ = self._anchored_prediction(h, u, i, b, evidence)
+        return a, b, center
+
+    def _point_forecast(self, h, s, u, i, spectral_prior=None):
+        if not self.cfg.context_anchor:
+            return self.predict(h, s, u, i)
+        a, b, center = self.anchored_experts(h, s, u, i, spectral_prior)
+        point, details = self._risk_mix(h, u, i, a, b)
+        return point, dict(**details, train_ridge_anchor=center)
 
     def auxiliary(self, h, s, u, i, y):
         p1, p2 = self.experts(h, s, u, i)
@@ -493,6 +563,13 @@ class Method3(RadiusBase):
         self.gain_offset = nn.Parameter(torch.tensor(0.0))
         self.last_cg_residual = 0.0
 
+    def _radius_precision(self, h):
+        if not self.cfg.radius_degree_precision:
+            return self.cfg.radius_precision
+        degrees = torch.cat((h.user_counts, h.item_counts))
+        extra = self.cfg.count_tau/(self.cfg.count_tau+degrees)
+        return self.cfg.radius_precision*(1+self.cfg.radius_degree_precision*extra)
+
     def prepare(self, h):
         zu, zi = self.encode(h)
         prior = self.cfg.log_radius_bound*torch.cat([
@@ -513,15 +590,23 @@ class Method3(RadiusBase):
             derivative=cosine*slack*gain*(1-gain)/self.width
             error=(h.y-base-cosine*slack*gain)/self.width
             def at(x):return torch.cat([scatter_sum(x,u,self.nu),scatter_sum(x,i,self.ni)])
-            def operator(x):return at(derivative.square()/self.cfg.radius_noise**2*(x[u]+x[self.nu+i]))+self.cfg.radius_precision*x
-            step,residual=conjugate_gradient(operator,at(derivative*error/self.cfg.radius_noise**2),self.cfg.cg_steps)
+            precision = self._radius_precision(h)
+            weights = derivative.square()/self.cfg.radius_noise**2
+            def operator(x):return at(weights*(x[u]+x[self.nu+i]))+precision*x
+            rhs = at(derivative*error/self.cfg.radius_noise**2)
+            if self.cfg.radius_degree_precision:
+                from .numerics import preconditioned_cg
+                diagonal = at(weights)+precision
+                step,residual,_=preconditioned_cg(operator,rhs,lambda z:z/diagonal,self.cfg.cg_steps,1e-5,2)
+            else:
+                step,residual=conjugate_gradient(operator,rhs,self.cfg.cg_steps)
             trust=self.cfg.radius_trust_step
             update=trust*torch.tanh(step/trust)
             if self.cfg.radius_line_search:
                 def objective(center):
                     candidate=dict(state,center=center)
                     prediction=base+cosine*slack*torch.sigmoid(self._logits(candidate,u,i))
-                    return .5*((prediction-h.y)/(self.width*self.cfg.radius_noise)).square().sum()+.5*self.cfg.radius_precision*(center-prior).square().sum()
+                    return .5*((prediction-h.y)/(self.width*self.cfg.radius_noise)).square().sum()+.5*(precision*(center-prior).square()).sum()
                 before=objective(prior).detach()
                 selected=prior
                 for factor in (1.,.5,.25,.125,.0625):
@@ -547,7 +632,7 @@ class Method3(RadiusBase):
         slack = torch.where(cosine >= 0, self.hi-base, base-self.lo)
         gain = torch.sigmoid(self._logits(s, u, i))
         derivative = cosine*slack*gain*(1-gain)/self.width
-        precision, noise = self.cfg.radius_precision, self.cfg.radius_noise
+        precision, noise = self._radius_precision(h), self.cfg.radius_noise
         def at(values):
             return torch.cat([scatter_sum(values, u, self.nu), scatter_sum(values, i, self.ni)])
         def operator(vector):
@@ -557,7 +642,7 @@ class Method3(RadiusBase):
         self.last_graph_cg_residual = 0.
         for _ in range(self.cfg.graph_probes):
             rhs = at(derivative*torch.randn(len(u), generator=gen).to(u.device)/noise)
-            rhs = rhs+math.sqrt(precision)*torch.randn(len(self.delta), generator=gen).to(u.device)
+            rhs = rhs+torch.as_tensor(precision, device=u.device).sqrt()*torch.randn(len(self.delta), generator=gen).to(u.device)
             draw, residual = conjugate_gradient(operator, rhs, self.cfg.cg_steps)
             self.last_graph_cg_residual = max(self.last_graph_cg_residual, residual)
             columns.append(draw)
@@ -585,11 +670,11 @@ class Method3(RadiusBase):
 
     def auxiliary(self, h, s, u, i, y):
         n = max(1, self._data.train_users.numel())
-        anchor = .5*self.cfg.radius_precision*(s.get("center",self.delta)-s["prior"]).square().sum()/n
+        anchor = .5*(self._radius_precision(h)*(s.get("center",self.delta)-s["prior"]).square()).sum()/n
         return self.cfg.reconstruction_weight*self.reconstruction(h, s, u, i, y)+anchor
 
-    def loss_for_targets(self, h, state, u, i, y):
-        prediction, auxiliary, parts = super().loss_for_targets(h, state, u, i, y)
+    def loss_for_targets(self, h, state, u, i, y, *, spectral_prior=None):
+        prediction, auxiliary, parts = super().loss_for_targets(h, state, u, i, y, spectral_prior=spectral_prior)
         if self.cfg.prediction_loss_units == "gaussian":
             prediction = .5*prediction/self.cfg.radius_noise**2
         return prediction, auxiliary, {**parts,"L_pred": float(prediction.detach()),
@@ -655,6 +740,11 @@ class Method4(RadiusBase):
         nn.init.zeros_(self.user_shift.bias)
         nn.init.zeros_(self.item_shift.weight)
         nn.init.zeros_(self.item_shift.bias)
+        if cfg.moment_coordinates:
+            with torch.random.fork_rng(devices=[]):
+                self.dispersion_head = nn.Linear(4, 1)
+            nn.init.zeros_(self.dispersion_head.weight)
+            nn.init.zeros_(self.dispersion_head.bias)
 
     def _interior(self, raw):
         tau = raw.detach().median().clamp_min(.05)*(1-self.cfg.prior_interior_median)/self.cfg.prior_interior_median
@@ -709,7 +799,13 @@ class Method4(RadiusBase):
             mean,more=context_mean(self,h,s,u,i,base+proposal[:,0]-proposal[:,1])
             shift=mean-base-(proposal[:,0]-proposal[:,1])
             proposal=proposal+.5*torch.stack([shift,-shift],-1)
-        if not self.cfg.project_moments:
+        if self.cfg.moment_coordinates:
+            mean = (base+proposal[:, 0]-proposal[:, 1]).clamp(self.lo, self.hi)
+            inputs = torch.stack((proposal.sum(-1)/self.width, h.user_features[u, 2],
+                                  h.item_features[i, 2], (mean-base).abs()/self.width), -1)
+            fraction = self.dispersion_head(inputs).squeeze(-1).sigmoid()
+            moments = feasible_moment_coordinates(mean, base, fraction, self.lo, self.hi, self.rating_step)
+        elif not self.cfg.project_moments:
             moments=proposal
         elif self.cfg.moment_projection_mode == "mean-priority":
             moments=signed_moment_priority_projection(proposal,base,self.lo,self.hi,self.rating_step)
@@ -883,9 +979,14 @@ class Method5(DualDecoderBase):
         base = self.base(h, u, i)
         a, va, ca = self._view(h, s["zu"][u], s["du"][i], s["lu"][u], s["ld"][i], u, i, base)
         b, vb, cb = self._view(h, s["zi"][i], s["di"][u], s["li"][i], s["le"][u], u, i, base)
-        gate = torch.sigmoid(self.mix)
+        gate_logit = self.mix
+        if self.cfg.posterior_variance_mix:
+            floor = self.cfg.posterior_noise**2
+            contrast = torch.log(vb.clamp_min(0)+floor)-torch.log(va.clamp_min(0)+floor)
+            gate_logit = gate_logit+self.cfg.posterior_variance_mix*contrast.clamp(-4, 4)
+        gate = torch.sigmoid(gate_logit)
         return self.finish_readout(h,s,u,i,gate*a+(1-gate)*b, {"latent_epistemic_variance": .5*(va+vb),
-                                   "joint_score_correction": .5*(ca+cb)})
+                                   "joint_score_correction": .5*(ca+cb), "posterior_view_weight": gate})
 
 
 class Method6(DualDecoderBase):
@@ -970,9 +1071,16 @@ class Method6(DualDecoderBase):
         p = (base-self.lo)/self.width
         gains = self._gains(s, u, i)
         groups = [self._reference_groups(h, u, i, p, gain) for gain in gains]
-        residuals = [self.transport.anchored_residual(cosine, p, base, self.lo, self.hi,
-                     view, group, s["reference_cdf"], s["transport_values"])
-                     for view, (cosine, group) in enumerate(zip(self.angular_scores(s, u, i), groups))]
+        residuals = []
+        for view, (cosine, group, gain) in enumerate(zip(self.angular_scores(s, u, i), groups, gains, strict=True)):
+            weights = None
+            if self.cfg.smooth_transport_reference:
+                from .transport import neighboring_cells
+                group, weights = neighboring_cells(self.groups(h, u, i), p, gain,
+                                                   self.cfg.reference_baseline_bins, self.cfg.reference_gain_bins)
+            residuals.append(self.transport.anchored_residual(cosine, p, base, self.lo, self.hi, view,
+                                                              group, s["reference_cdf"], s["transport_values"],
+                                                              cell_weights=weights))
         return base, residuals, gains, groups
 
     def predict(self, h, s, u, i):
@@ -1194,7 +1302,10 @@ class Method7(BaseModel):
         if cfg.spectral_innovation_weight:
             from .innovation import SpectralInnovation
             self.innovation = SpectralInnovation(learned=cfg.learned_innovation_gate, co_rating=cfg.co_rating_innovation,
-                                                 kernel=cfg.kernel_history, anchor_ridge=cfg.innovation_anchor_ridge)
+                                                 kernel=cfg.kernel_history, anchor_ridge=cfg.innovation_anchor_ridge,
+                                                 factor=bool(cfg.factor_history_rank),
+                                                 support_interactions=cfg.innovation_support_interactions,
+                                                 offset_strength=cfg.innovation_offset_strength)
 
     def prepare(self,h):
         identity=None

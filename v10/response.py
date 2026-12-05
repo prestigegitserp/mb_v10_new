@@ -111,7 +111,8 @@ def fit_response(model,data):
     raw_mse=None
     for q in geometry:
         model.geometry_scale.fill_(q)
-        raw = torch.cat([model.predict(h, state, bu, bi, **extra)[0].double().cpu()
+        predict = model.response_values if model.cfg.context_anchor else model.predict
+        raw = torch.cat([predict(h, state, bu, bi, **extra)[0].double().cpu()
                          for (bu, bi), extra in zip(batches, inputs, strict=True)])
         if not torch.isfinite(raw).all():
             raise FloatingPointError('Nonfinite response-selection population')

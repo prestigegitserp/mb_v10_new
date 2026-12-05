@@ -341,6 +341,24 @@ def render_training(folder, runs, history, auxiliary, *, smoke=False):
         _save(fig, folder, name, smoke)
 
     with _style() as plt:
+        if {'train_anchor_only_RMSE', 'masked_target_RMSE'} <= set(history):
+            values = history.dropna(subset=['train_anchor_only_RMSE', 'masked_target_RMSE'])
+            if len(values):
+                methods = sorted(values.method.unique())
+                columns = min(3, len(methods))
+                rows = math.ceil(len(methods)/columns)
+                fig, axes = plt.subplots(rows, columns, figsize=(3.1*columns, 2.4*rows),
+                                         squeeze=False, constrained_layout=True)
+                for ax, method in zip(axes.flat, methods):
+                    table = values[values.method.eq(method)]
+                    line = table.groupby('epoch')[['train_anchor_only_RMSE','masked_target_RMSE']].mean()
+                    ax.plot(line.index, line.masked_target_RMSE, color=color(method), label='Learned residual')
+                    ax.plot(line.index, line.train_anchor_only_RMSE, '--', color='.45', label='TRAIN ridge')
+                    ax.set(title=method, xlabel='Epoch', ylabel='Mean masked-query RMSE')
+                    ax.legend(fontsize=7)
+                for ax in list(axes.flat)[len(methods):]:
+                    ax.set_visible(False)
+                save(fig, 'training_anchor_comparison')
         if len(history) and "val_RMSE" in history:
             methods=history.method.unique();columns=min(4,len(methods));rows=math.ceil(len(methods)/columns)
             fig,axes=plt.subplots(rows,columns,figsize=(3.1*columns,2.35*rows),squeeze=False,constrained_layout=True)

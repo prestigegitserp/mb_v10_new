@@ -16,7 +16,7 @@ from pathlib import Path
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
-VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7', '10.0.8', '10.0.9')
+VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7', '10.0.8', '10.0.9', '10.0.10')
 RESULT_FILES = (
     "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
     "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",
@@ -36,7 +36,8 @@ REPORT_TABLES = (
     "hyperparameter_sensitivity.csv", "study_summary.csv", "study_configurations.csv",
     "paired_baselines.csv", "published_target_gaps.csv", "refit*.csv",
     "ridge_coefficients.csv", "ridge_fit_summary.csv", "validation_ridge_paths.csv", "train_feature_folds.csv",
-    "kernel_training_folds.csv", "native_response_grid.csv", "validation_role_coverage.csv",
+    "kernel_training_folds.csv", "factor_training_paths.csv", "router_strength_path.csv",
+    "native_response_grid.csv", "validation_role_coverage.csv",
 )
 AGGREGATES = {
     "main": "main/locked_test_runs.csv",

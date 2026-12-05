@@ -132,6 +132,21 @@ def signed_moment_projection(point, base, lo, hi, step, dispersion_weight=1.0):
     return torch.where(inside[..., None], point, nearest)
 
 
+def feasible_moment_coordinates(mean, base, fraction, lo, hi, step):
+    """Represent all feasible signed moments with a fixed bounded mean."""
+    displacement = mean-base
+    if step is None:
+        minimum = displacement.abs()
+    else:
+        q = ((mean-lo)/step).clamp_min(0)
+        left = (lo+q.floor()*step).clamp(max=hi)
+        right = (left+step).clamp(max=hi)
+        minimum = torch.lerp((left-base).abs(), (right-base).abs(), q-q.floor())
+    maximum = ((hi-mean)*(base-lo)+(mean-lo)*(hi-base))/(hi-lo)
+    dispersion = minimum+fraction*(maximum-minimum).clamp_min(0)
+    return .5*torch.stack((dispersion+displacement, dispersion-displacement), -1)
+
+
 def signed_moment_priority_projection(point, base, lo, hi, step):
     """Unique lexicographic projection: mean first, then dispersion.
 

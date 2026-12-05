@@ -180,7 +180,7 @@ def fit(model, data):
     width = feature_count(model.cfg)
     if len(y) < 8*width:
         return dict(status='SMALL_VALIDATION', validation_pairs=len(y), test_used=False)
-    joint = model.cfg.joint_spectral_weight or model.cfg.spectral_innovation_weight
+    joint = model.cfg.joint_spectral_weight or model.cfg.spectral_innovation_weight or model.cfg.context_anchor
     if model.cfg.spectral_response and (not joint or not bool(model.spectral.fitted)):
         model.spectral.fit(data)
     model.eval()

@@ -57,6 +57,20 @@ def factors(cfg, k, light):
     lrs = (.5, 2.)
     out["learning_rate"] = [(f"lr x{f:g}", dict(lr=cfg.lr*f, direction_lr=cfg.direction_lr*f, bias_lr=cfg.bias_lr*f), None)
                             for f in lrs]
+    mechanism_fields = {
+        'Method1': 'tangent_robust_scale',
+        'Method3': 'radius_degree_precision',
+        'Method4': 'moment_dispersion_weight' if cfg.moment_coordinates else None,
+        'Method5': 'posterior_variance_mix',
+        'Method6': 'angular_reference_weight' if cfg.smooth_transport_reference else None,
+        'Method7': 'factor_history_ridge' if cfg.factor_history_rank else None,
+    }
+    active = [mechanism_fields.get(m), 'context_anchor_scale' if cfg.context_anchor else None]
+    for name in filter(None, active):
+        value = getattr(cfg, name)
+        if value:
+            multipliers = (.65,) if light else (.5, 1.5)
+            out[name] = [(f'{name} x{scale:g}', {name: value*scale}, None) for scale in multipliers]
     valid = {}
     for name, options in out.items():
         kept = []

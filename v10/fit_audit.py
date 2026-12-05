@@ -11,6 +11,8 @@ SCHEMAS = {
     'validation_ridge_paths': ['method', 'fit_kind', 'fit_role', 'stage', 'penalty', 'fold', 'adjusted_RMSE'],
     'train_feature_folds': ['method', 'fold', 'feature_fit_pairs', 'hold_pairs', 'feature_fit_sha256', 'held_pairs_sha256'],
     'kernel_training_folds': ['method', 'fold', 'direction', 'ridge', 'fitted_targets'],
+    'factor_training_paths': ['method', 'fit_scope', 'fold', 'iteration', 'rank', 'ridge', 'fit_RMSE', 'penalized_objective'],
+    'router_strength_path': ['method', 'strength', 'MSE'],
     'native_response_grid': ['method', 'fit_role', 'geometry_scale', 'response_scale', 'val_RMSE'],
     'validation_role_coverage': ['method', 'train_pairs', 'selection', 'calibration_fit', 'calibration_hold'],
 }
@@ -44,10 +46,18 @@ def build(events, *, role_records=(), shared=()):
             if value['anchor']:
                 ridge(meta, value['anchor'], 'train_anchor', 'TRAIN')
             for fold in value['fold_features']:
-                entries = {k: v for k,v in fold.items() if k != 'kernel_directions'}
+                entries = {k: v for k,v in fold.items() if k not in ('kernel_directions','factor_history')}
                 rows['train_feature_folds'].append(dict(**meta, **entries))
                 for direction in fold.get('kernel_directions', []):
                     rows['kernel_training_folds'].append(dict(**meta, **entries, **direction))
+                for step in fold.get('factor_history', []):
+                    rows['factor_training_paths'].append(dict(**meta, **entries, fit_scope='TRAIN complement', **step))
+            for step in value.get('factor_full_fit', []):
+                rows['factor_training_paths'].append(dict(**meta, fit_scope='full TRAIN', **step))
+        elif kind == 'v8_routing':
+            for candidate in value.get('strength_path', []):
+                rows['router_strength_path'].append(dict(**meta, **candidate,
+                    selected=candidate['strength']==value['selected_router_strength']))
         elif kind == 'v8_response':
             role = value.get('validation_role', 'checkpoint_validation')
             hold = value.get('hold', {})
@@ -106,6 +116,8 @@ def render(folder, frames, *, smoke=False):
     coverage = frames['validation_role_coverage']
     native = frames['native_response_grid']
     kernels = frames['kernel_training_folds']
+    factors = frames['factor_training_paths']
+    router = frames['router_strength_path']
     with _style() as plt:
         if not coefficients.empty:
             fig, axes = plt.subplots(1, coefficients.fit_kind.nunique(), squeeze=False,
@@ -175,6 +187,23 @@ def render(folder, frames, *, smoke=False):
             ax.set_xlabel('Mean fitted targets per TRAIN feature fold')
             ax.legend(fontsize=8)
             _save(fig, folder, 'kernel_history_fits', smoke)
+        if not factors.empty:
+            fig, ax = plt.subplots(figsize=(6.3, 3.4), constrained_layout=True)
+            for name, frame in factors.groupby('fit_scope'):
+                line = frame.groupby('iteration').penalized_objective.mean()
+                ax.plot(line.index, line, 'o-', label=name)
+            ax.set(xlabel='Alternating ridge iteration', ylabel='Mean penalized TRAIN objective')
+            ax.legend(fontsize=8)
+            _save(fig, folder, 'factor_history_convergence', smoke)
+        if not router.empty:
+            fig, ax = plt.subplots(figsize=(6.3, 3.4), constrained_layout=True)
+            line = router.groupby('strength').MSE.mean()
+            ax.plot(line.index, line, 'o-')
+            accepted = router[router.selected]
+            ax.scatter(accepted.strength, accepted.MSE, c='#077e77', s=24, label='Selected strength')
+            ax.set(xlabel='Weight of conditional covariance gate', ylabel='TRAIN OOF hold MSE')
+            ax.legend(fontsize=8)
+            _save(fig, folder, 'router_strength_selection', smoke)
         if not coverage.empty and {'selection', 'calibration_fit', 'calibration_hold'} <= set(coverage):
             means = coverage[['selection', 'calibration_fit', 'calibration_hold']].mean()
             fig, ax = plt.subplots(figsize=(5.4, 3.2), constrained_layout=True)

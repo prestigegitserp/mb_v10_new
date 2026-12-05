@@ -202,6 +202,21 @@ class ModelConfig:
     kernel_history_ridge: float = .3
     kernel_history_exposure: float = 1.
     kernel_history_landmarks: int = 192
+    tangent_robust_scale: float = 0.
+    router_covariance: bool = False
+    router_cross_risk: bool = True
+    radius_degree_precision: float = 0.
+    moment_coordinates: bool = False
+    posterior_variance_mix: float = 0.
+    smooth_transport_reference: bool = False
+    factor_history_rank: int = 0
+    factor_history_ridge: float = 4.
+    factor_history_iterations: int = 10
+    innovation_support_interactions: bool = False
+    innovation_offset_strength: float = 0.
+    context_anchor: bool = False
+    context_anchor_scale: float = .35
+    context_anchor_ridge: float = .0003
     spectral_exposure: float = .5
     spectral_curvature: float = 0.
     spectral_degree_penalty: float = 0.
@@ -262,6 +277,8 @@ class ModelConfig:
         flags.update({"history_degree_gate", "history_residual_skip", "history_gate_support_shrinkage", "cavity_degree_normalization",
                       "radius_line_search", "moment_context_prior", "posterior_degree_precision",
                       "transport_support_shrinkage", "router_support_shrinkage"})
+        flags.update({"router_covariance", "router_cross_risk", "moment_coordinates", "smooth_transport_reference"})
+        flags.update({"innovation_support_interactions", "context_anchor"})
         for name, value in vars(self).items():
             if name in ("method", "lineage", "response_shrinkage", "prediction_loss_units", "fused_history", "history_signal", "moment_projection_mode", "readout_mode", "moment_refinement_link", "history_activation", "history_normalization", "loss_weighting", "ordinal_law"):
                 continue
@@ -291,9 +308,9 @@ class ModelConfig:
             raise ValueError('Leave-one-out reconstruction requires Method7 with centered history and a wide decoder')
         if self.checkpoint_response_fit and not self.response_shrinkage:
             raise ValueError('Calibrated checkpoint selection requires response fitting')
-        if self.spectral_response and not (self.conditional_response or self.joint_spectral_weight or self.spectral_innovation_weight):
+        if self.spectral_response and not (self.conditional_response or self.joint_spectral_weight or self.spectral_innovation_weight or self.context_anchor):
             raise ValueError('Spectral response needs a conditional head or a training gate')
-        if self.spectral_neighbors and not (self.spectral_response and (self.conditional_response or self.spectral_innovation_weight)):
+        if self.spectral_neighbors and not (self.spectral_response and (self.conditional_response or self.spectral_innovation_weight or self.context_anchor)):
             raise ValueError('Neighborhood correction requires a spectral conditional or innovation head')
         if not 0 <= self.joint_spectral_weight <= 1 or (self.joint_spectral_weight and
                 (self.method != 'Method7' or not self.spectral_response)):
@@ -314,6 +331,37 @@ class ModelConfig:
                 or self.kernel_history_exposure < 0 or not isinstance(self.kernel_history_landmarks, int)
                 or self.kernel_history_landmarks < 1):
             raise ValueError('Invalid target-excluded kernel history settings')
+        if self.tangent_robust_scale < 0 or (self.tangent_robust_scale and self.method != 'Method1'):
+            raise ValueError('Robust tangent information belongs to Method1')
+        if self.router_covariance and (self.method != 'Method2' or not self.router_context_only or self.router_counts_only):
+            raise ValueError('Covariance routing needs Method2 and context features')
+        if self.radius_degree_precision < 0 or (self.radius_degree_precision and
+                                                (self.method != 'Method3' or not self.context_radius)):
+            raise ValueError('Degree-scaled radius precision needs the contextual radius solve')
+        if self.moment_coordinates and (self.method != 'Method4' or not self.signed_moments or not self.project_moments):
+            raise ValueError('Moment coordinates need the feasible signed-moment model')
+        if self.posterior_variance_mix < 0 or (self.posterior_variance_mix and self.method != 'Method5'):
+            raise ValueError('Precision fusion belongs to Method5')
+        if self.smooth_transport_reference and (self.method != 'Method6' or not self.conditional_reference
+                                                 or self.hard_transport_balance):
+            raise ValueError('Smooth references require conditional transport without hard cell balancing')
+        if (not isinstance(self.factor_history_rank, int) or self.factor_history_rank < 0
+                or not isinstance(self.factor_history_iterations, int) or self.factor_history_iterations < 1
+                or self.factor_history_ridge <= 0):
+            raise ValueError('Invalid observed factor history budget')
+        if (self.factor_history_rank or self.innovation_support_interactions or self.innovation_offset_strength
+                ) and not self.spectral_innovation_weight:
+            raise ValueError('Factor history and conditional anchor require masked spectral innovation')
+        if not 0 <= self.innovation_offset_strength <= .25:
+            raise ValueError('Innovation offset strength must be in [0, .25]')
+        if self.innovation_support_interactions and not self.innovation_anchor_ridge:
+            raise ValueError('Support interactions require a TRAIN ridge anchor')
+        if self.context_anchor and (self.method not in ('Method1', 'Method2', 'Method3', 'Method4', 'Method5', 'Method6')
+                                    or self.lineage != 'v8' or not self.spectral_response
+                                    or (self.method == 'Method2' and not self.router_covariance)):
+            raise ValueError('Context anchor requires a masked point model and covariance routing for Method2')
+        if not 0 <= self.context_anchor_scale <= 1 or self.context_anchor_ridge <= 0:
+            raise ValueError('Invalid context anchor readout scale or ridge')
         if min(self.spectral_exposure, self.spectral_curvature, self.spectral_degree_penalty) < 0 or self.spectral_ridge <= 0:
             raise ValueError('Invalid spectral feature or shrinkage weights')
         if not 0 <= self.joint_probability_weight < 1:
@@ -514,8 +562,8 @@ class StudyConfig:
     models: dict[str, ModelConfig] = field(default_factory=default_models)
 
     def validate(self):
-        from vendor_method10.method10 import Method10Config
-        Method10Config(**self.method8)
+        from .method8 import configuration
+        configuration(self.method8)
         if not isinstance(self.base_mean_selection, bool):
             raise ValueError('base_mean_selection must be boolean')
         if (not isinstance(self.independent_mean_response, bool) or self.independent_mean_response
