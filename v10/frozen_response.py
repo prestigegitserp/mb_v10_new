@@ -1,6 +1,7 @@
 """Apply the same validation-fitted response to already frozen model predictions."""
 
 import hashlib
+from itertools import combinations
 import json
 import math
 import re
@@ -13,7 +14,7 @@ import pandas as pd
 import torch
 
 from .candidates import local_spectral_options
-from .conditional_response import _inputs, _shift, fit_design
+from .conditional_response import _inputs, _shift, feature_names, fit_design
 from .config import ModelConfig
 from .history import make_history
 from .protocol import digest_tensors
@@ -37,6 +38,9 @@ def find_archives(dataset, folders):
                      for part in ('train', 'val', 'test')}
             if not all(path.is_file() for path in files.values()):
                 continue
+            optional = {role: val.with_name(val.name.removesuffix('val.npz')+role+'.npz')
+                        for role in ('response_fit', 'response_hold')}
+            files.update({role: path for role, path in optional.items() if path.is_file()})
             key = int(match['split']), int(match['seed'])
             group = groups.setdefault(key, {})
             if match['method'] in group:
@@ -47,7 +51,7 @@ def find_archives(dataset, folders):
     return groups
 
 
-def read_role(path, max_pair, *, use_prediction=True, expected_test=None):
+def read_role(path, max_pair, *, use_prediction=True, expected_test=None, expected_role=None):
     with np.load(path, allow_pickle=False) as archive:
         ids = archive['pair_id']
         values = {'truth': archive['truth']}
@@ -65,6 +69,11 @@ def read_role(path, max_pair, *, use_prediction=True, expected_test=None):
         if (digest_tensors(encoded//ni, encoded % ni) != pairs or
                 digest_tensors(torch.from_numpy(values['truth'])) != labels):
             raise ValueError(f'TEST archive does not match its locked cohort hash at {path}')
+    if expected_role is not None:
+        ni, digest = expected_role
+        encoded = torch.from_numpy(ids.astype(np.int64, copy=False))
+        if digest_tensors(encoded//ni, encoded % ni, torch.from_numpy(values['truth'])) != digest:
+            raise ValueError(f'Validation archive does not match its declared role hash at {path}')
     # Deterministic duplicate order. The role match still requires both IDs and ratings.
     order = np.lexsort((values['truth'], ids))
     return {name: torch.from_numpy(np.ascontiguousarray(value[order]))
@@ -167,34 +176,89 @@ def _verified_metric(prediction, truth, expected, role):
     return result
 
 
-def compare(dataset, groups, out, *, nested=False, strict_base=False):
+def _read_validation_role(methods, role, max_pair):
+    values = {name: read_role(files[role], max_pair, expected_role=files.get(role+'_signature'))
+              for name, files in methods.items()}
+    first = next(iter(values.values()))
+    for item in values.values():
+        _match(first, item, role)
+    return values, first
+
+
+def _conditional_paired_gaps(pairs, truth, scores, num_items, seed, draws=1000):
+    """Paired user bootstrap with both fitted predictors and the split fixed."""
+    if 'Method7' not in scores:
+        return []
+    users, inverse = np.unique((pairs//num_items).numpy(), return_inverse=True)
+    if len(users) < 2:
+        return []
+    y = truth.double().numpy()
+    counts = np.bincount(inverse)
+    rows = []
+    for rival in ('AEMC-NE', 'AutoRec'):
+        if rival not in scores:
+            continue
+        for view in ('base', 'shared'):
+            a, b = [scores[method][view].double().numpy()-y for method in ('Method7', rival)]
+            per_user = np.column_stack([counts, *[np.bincount(inverse, weights=e) for e in
+                                                    (a*a, b*b, abs(a), abs(b))]])
+            rng = np.random.default_rng(seed)
+            totals = []
+            for start in range(0, draws, 32):
+                sample = rng.integers(len(users), size=(min(32, draws-start), len(users)))
+                totals.append(per_user[sample].sum(1))
+            n, aa, bb, absa, absb = np.concatenate(totals).T
+            rmse = np.quantile(np.sqrt(aa/n)-np.sqrt(bb/n), [.025, .975])
+            mae = np.quantile((absa-absb)/n, [.025, .975])
+            rows.append(dict(method='Method7', opponent=rival, view=view, users=len(users), draws=draws,
+                             RMSE_low=rmse[0], RMSE_high=rmse[1], MAE_low=mae[0], MAE_high=mae[1],
+                             uncertainty='conditional on fixed predictors and one TEST split'))
+    return rows
+
+
+def compare(dataset, groups, out, *, nested=False, strict_base=False, paired_intervals=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     num_users, num_items = DATASET_SHAPES[dataset]
     max_pair = num_users*num_items
-    rows, exposure = [], []
+    rows, exposure, intervals = [], [], []
     for (split, seed), methods in sorted(groups.items()):
         start = perf_counter()
-        train, val = None, {}
-        for name, files in methods.items():
+        train = None
+        for files in methods.values():
             current = read_role(files['train'], max_pair, use_prediction=False)
             if train is None:
                 train = current
             else:
                 _match(train, current, 'TRAIN')
-            val[name] = read_role(files['val'], max_pair)
-            _match(next(iter(val.values())), val[name], 'Validation')
-        reference = next(iter(val.values()))
-        _disjoint(train, reference, 'TRAIN and Validation')
+        val, reference = _read_validation_role(methods, 'val', max_pair)
+        required = {'response_fit', 'response_hold'}
+        independent = [required & files.keys() for files in methods.values()]
+        if any(independent) and not all(s == required for s in independent):
+            raise ValueError('The same complete response fit and hold roles are required for every method')
+        roles = {'TRAIN': train, 'Validation selection': reference}
+        fit_values, fit_ref, held_designs = val.copy(), reference, {}
         bank = FrozenPointResponse(dataset, train)
+        if all(independent):
+            fit_values, fit_ref = _read_validation_role(methods, 'response_fit', max_pair)
+            held_values, held_ref = _read_validation_role(methods, 'response_hold', max_pair)
+            roles.update(response_fit=fit_ref, response_hold=held_ref)
+            held_values['Spectral-only'] = None
+        for (first, x), (second, y) in combinations(roles.items(), 2):
+            _disjoint(x, y, f'{first} and {second}')
+        if all(independent):
+            held_designs = {name: (*design, held_ref['truth']) for name, design in _matrices(bank, held_values, held_ref)}
         fits, reports = {}, {}
-        val['Spectral-only'] = None
-        for name, design in _matrices(bank, val, reference):
-            fits[name], reports[name] = fit_design(*design, reference['truth'], reference['pairs'], 4.,
-                                                    local=True, nested=nested)
+        fit_values['Spectral-only'] = None
+        for name, design in _matrices(bank, fit_values, fit_ref):
+            fits[name], reports[name] = fit_design(*design, fit_ref['truth'], fit_ref['pairs'], 4.,
+                                                    local=True, nested=nested, hold=held_designs.get(name))
         elapsed = perf_counter()-start
         record = dict(dataset=dataset, split_seed=split, model_seed=seed, train_pairs=len(train['pairs']),
                       validation_pairs=len(reference['pairs']), fitted_without_test=True, neural_updates=0,
+                      response_validation_scope='independent_fit_hold' if all(independent) else 'legacy_validation',
+                      role_rows={name: len(row['pairs']) for name, row in roles.items()},
+                      feature_names=feature_names(bank._point_model.cfg),
                       forecast_origin='base_mean' if strict_base else 'archived', nested_penalty_selection=nested,
                       shared_fit_wall_sec=elapsed, models={name: dict(report, weights=None if fits[name] is None else fits[name].tolist())
                                                          for name, report in reports.items()})
@@ -204,12 +268,13 @@ def compare(dataset, groups, out, *, nested=False, strict_base=False):
         test = {name: read_role(files['test'], max_pair, expected_test=files['signature']) if strict_base
                 else read_role(files['test'], max_pair) for name, files in methods.items()}
         test_reference = next(iter(test.values()))
-        _disjoint(train, test_reference, 'TRAIN and TEST')
-        _disjoint(reference, test_reference, 'Validation and TEST')
+        for name, split_role in roles.items():
+            _disjoint(split_role, test_reference, f'{name} and TEST')
         for item in test.values():
             _match(test_reference, item, 'TEST')
         test_digest = hashlib.sha256(test_reference['pairs'].numpy().tobytes()+test_reference['truth'].numpy().tobytes()).hexdigest()
         test['Spectral-only'] = None
+        interval_scores = {}
         for name, (x, point, low, high) in _matrices(bank, test, test_reference):
             adjusted = point if fits[name] is None else point+_shift(x.double(), fits[name], low.double(), high.double(), .5)
             truth = test_reference['truth']
@@ -218,6 +283,8 @@ def compare(dataset, groups, out, *, nested=False, strict_base=False):
             clipped_rmse, clipped_mae = _metric(point.clamp(1., 5.), truth)
             keys = dict(dataset=dataset, split_seed=split, model_seed=seed, method=name,
                         test_cohort_sha256=test_digest)
+            if paired_intervals and name in ('Method7', 'AEMC-NE', 'AutoRec'):
+                interval_scores[name] = dict(base=point, shared=adjusted)
             native_metrics = {}
             if strict_base and name in methods:
                 files = methods[name]
@@ -242,8 +309,13 @@ def compare(dataset, groups, out, *, nested=False, strict_base=False):
                              crossfit_val_RMSE=reports[name].get('crossfit_val_RMSE'),
                              fit_status=reports[name]['status'], test_pairs=len(test_reference['pairs']),
                              **native_metrics))
+        intervals.extend(dict(dataset=dataset, split_seed=split, model_seed=seed, test_cohort_sha256=test_digest, **r)
+                         for r in _conditional_paired_gaps(test_reference['pairs'], test_reference['truth'],
+                                                          interval_scores, num_items, seed=70573+int(split)))
     table = pd.DataFrame(rows)
     table.to_csv(out/'FROZEN_RESPONSE_COMPARISON.csv', index=False)
     if strict_base:
         pd.DataFrame(exposure).to_csv(out/'FROZEN_RESPONSE_EXPOSURE.csv', index=False)
+    if intervals:
+        pd.DataFrame(intervals).to_csv(out/'FROZEN_PAIRED_USER_INTERVALS.csv', index=False)
     return table

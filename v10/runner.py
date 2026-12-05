@@ -124,6 +124,16 @@ def _run_study(pub, cfg, device=None):
         data = data_cache[ss]
         model, ck = pub.load_model_checkpoint_v8(row.checkpoint_path, data, device)
         outrow = row.drop(labels=['checkpoint_path']).to_dict()
+        if cfg.v8.independent_mean_response and cfg.save_predictions:
+            from .protocol import calibration_view
+            for calibration in ('fit', 'hold'):
+                view = calibration_view(data, calibration)
+                forecast, _, _ = base_forecast(pub, model, view, 'val', cfg.metrics.prediction_chunk_size, force=True)
+                role = 'response_'+calibration
+                path = pub._prediction_archive_path_v8(out, cfg.data.dataset, str(row.method), ss,
+                                                       int(row.model_seed), row.K, str(row.init_mode), role)
+                pub.save_prediction_archive_v8(path, view, forecast, 'val')
+                outrow[role+'_prediction_file'] = str(path)
         for sp in ('train', 'val', 'test'):
             t0 = pub.time.perf_counter()
             met, pred = pub.evaluate_publication_model(model, data, sp, metric_cfg=cfg.metrics, return_predictions=True)

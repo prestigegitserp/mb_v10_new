@@ -81,12 +81,22 @@ def _locked_rows(root, dataset, phase, protocol):
                 (identity['num_users'], identity['num_items']) != DATASET_SHAPES[dataset] or
                 (identity['test_pair_sha256'], manifest['test_labels_sha256']) != signature):
             raise ValueError(f'Protocol or TEST provenance mismatch at {folder}')
-        groups.setdefault((split, seed), {})[name] = dict(
+        files = dict(
             train=_archive(folder, row.train_prediction_file), val=_archive(folder, row.val_base_prediction_file),
             test=_archive(folder, row.test_base_prediction_file), native=_archive(folder, row.test_prediction_file),
             signature=(identity['num_items'], *signature),
             validation_metrics=(row.val_base_RMSE, row.val_base_MAE),
             base_metrics=(row.test_base_RMSE, row.test_base_MAE), native_metrics=(row.test_RMSE, row.test_MAE))
+        if manifest.get('independent_mean_response'):
+            files['val_signature'] = identity['num_items'], identity['selection_sha256']
+            for block in ('fit', 'hold'):
+                role = 'response_'+block
+                files[role] = _archive(folder, getattr(row, role+'_prediction_file'))
+                files[role+'_signature'] = identity['num_items'], identity[f'calibration_{block}_sha256']
+        groups.setdefault((split, seed), {})[name] = files
+    policies = {'response_fit' in files for methods in groups.values() for files in methods.values()}
+    if len(policies) > 1:
+        raise ValueError(f'Mixed Validation role policies in {phase}')
     if (table.groupby('split_seed')[COHORT_KEYS].nunique(dropna=False) != 1).any().any():
         raise ValueError(f'Methods or seeds in {phase} have different TEST cohort hashes')
     return table, groups
@@ -139,7 +149,8 @@ def _reference_table(dataset, protocol, phase, summary):
 def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
     tables = out/'tables'
     tables.mkdir(parents=True)
-    scores = compare(dataset, groups, out/'fits', strict_base=True, nested=True)
+    scores = compare(dataset, groups, out/'fits', strict_base=True, nested=True, paired_intervals=True)
+    fit_records = [json.loads(p.read_text(encoding='utf8')) for p in sorted((out/'fits').glob('FROZEN_RESPONSE_FIT_*.json'))]
     views = _views(scores)
     outer, summary = _summarize(views, ['method', 'view'], list(METRICS))
     paired = _paired(views)
@@ -163,11 +174,26 @@ def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
                   paper_reference_context=_reference_table(dataset, protocol, phase, summary))
     for name, frame in frames.items():
         frame.to_csv(tables/(name+'.csv'), index=False)
+    conditional_intervals = out/'fits'/'FROZEN_PAIRED_USER_INTERVALS.csv'
+    if conditional_intervals.is_file():
+        pd.read_csv(conditional_intervals).to_csv(tables/'paired_user_intervals.csv', index=False)
+    from . import fit_audit
+    from .reporting import _histories, _write
+    jobs = [(method, split, seed, files['train'].parent.parent)
+            for (split,seed), methods in groups.items() for method,files in methods.items()]
+    history_rows = locked.assign(artifact_root=[str(groups[(r.split_seed,r.model_seed)][r.method]['train'].parent.parent)
+                                               for r in locked.itertuples()])
+    history, events, auxiliary = _histories(source.parent, False, history_rows)
+    _write(history, tables/'epoch_history.csv')
+    _write(auxiliary, tables/'auxiliary_phase_history.csv')
+    _write(events, tables/'phase_and_execution_diagnostics.csv')
+    audit_frames = fit_audit.write(tables, events.to_dict('records'), jobs, shared=fit_records)
     export_workbook(out, pair_data='Original locked NPZ archives and the Validation-derived coefficients in fits/.')
     if plots:
         from .paired_response_figures import render
         render(out, summary, outer_gaps, gains, exposure,
                title=f'{dataset} / {protocol} / {phase}', smoke=_smoke_study(source))
+        fit_audit.render(out/'figures', audit_frames, smoke=_smoke_study(source))
     scopes = locked.selection_scope.value_counts().to_dict()
     pane = summary.pivot(index='method', columns='view', values='RMSE_mean')
     lines = ['| Method | Base RMSE | Native RMSE | Shared RMSE |', '|---|---:|---:|---:|']
@@ -187,6 +213,7 @@ def _phase_report(out, dataset, protocol, phase, source, locked, groups, plots):
     return dict(locked_runs=len(locked), outer_splits=int(locked.split_seed.nunique()),
                 model_seeds=sorted(int(seed) for seed in locked.model_seed.unique()),
                 methods=sorted(locked.method.unique()), selection_scope=scopes,
+                response_validation_scope=fit_records[0]['response_validation_scope'],
                 scores_sha256=hashlib.sha256((tables/'scoring_modes.csv').read_bytes()).hexdigest(),
                 locked_source=str(source), locked_source_sha256=hashlib.sha256(source.read_bytes()).hexdigest())
 
@@ -196,16 +223,34 @@ def _smoke_study(source):
     return _smoke(source.parent)
 
 
+def _check_refit_roles(primary, refit, dataset):
+    from .frozen_response import read_role
+    users, items = DATASET_SHAPES[dataset]
+    for key, methods in refit.items():
+        for method, new in methods.items():
+            if 'response_fit' not in new:
+                continue
+            previous = primary[key][method]
+            for name in ('val', 'response_fit', 'response_hold'):
+                a = read_role(previous[name], users*items, use_prediction=False,
+                              expected_role=previous.get(name+'_signature'))
+                b = read_role(new[name], users*items, use_prediction=False, expected_role=new.get(name+'_signature'))
+                old = set(zip(a['pairs'].tolist(), a['truth'].tolist(), strict=True))
+                if not set(zip(b['pairs'].tolist(), b['truth'].tolist(), strict=True)) <= old:
+                    raise ValueError(f'Refit switched a pair into another Validation role: {name}')
+
+
 def report_study(root, dataset, protocol, *, phase='all', plots=True):
     root = Path(root)
     phases = [phase] if phase != 'all' else ['primary', 'refit']
     loaded = {key: _locked_rows(root, dataset, key, protocol) for key in phases}
     if 'refit' in loaded:
-        primary = loaded['primary'][0] if 'primary' in loaded else pd.read_csv(root/PHASE_TABLES['primary'])
+        primary, primary_groups = loaded['primary'] if 'primary' in loaded else _locked_rows(root, dataset, 'primary', protocol)
         columns = RUN_KEYS+COHORT_KEYS
         if not primary[columns].sort_values(RUN_KEYS).reset_index(drop=True).equals(
                 loaded['refit'][0][columns].sort_values(RUN_KEYS).reset_index(drop=True)):
             raise ValueError('Primary and Refit are not matched on every TEST split, model seed and method')
+        _check_refit_roles(primary_groups, loaded['refit'][1], dataset)
     target = root/'paired_response'
     target.mkdir(exist_ok=True)
     from .locking import study_lock

@@ -53,6 +53,7 @@ MODEL_FIELDS = ("latent_dim", "hidden_dim", "max_epochs", "steps_per_epoch", "ev
                 "spectral_neighbors", "spectral_exposure", "spectral_curvature", "spectral_degree_penalty", "spectral_ridge", "joint_spectral_weight",
                 "spectral_innovation_weight", "spectral_innovation_folds", "learned_innovation_gate", "innovation_proposal_weight",
                 "innovation_anchor_ridge", "co_rating_innovation",
+                "kernel_history", "kernel_history_ridge", "kernel_history_landmarks", "kernel_history_exposure",
                 "probability_fit", "joint_probability_weight", "joint_probability_cap", "ordinal_law")
 
 
@@ -64,6 +65,8 @@ def collect(base, args):
                    test=base.data.test_fraction, split_seeds=list(base.core_config.split_seeds),
                    model_seeds=list(base.core_config.model_seeds),
                    validation_roles_split=v.split_validation_roles,
+                   independent_mean_response=v.independent_mean_response,
+                   validation_response_fit_fraction=v.validation_calibration_fraction if v.independent_mean_response else None,
                    validation_selection_fraction=v.validation_selection_fraction if v.split_validation_roles else 1.0),
         latent_dims_K=list(base.core_config.latent_dims), methods=list(base.methods),
         search=dict(scan_mode=getattr(args, "scan_mode", None), search_jobs_per_method=v.search_jobs_per_method,

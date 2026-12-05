@@ -1194,7 +1194,7 @@ class Method7(BaseModel):
         if cfg.spectral_innovation_weight:
             from .innovation import SpectralInnovation
             self.innovation = SpectralInnovation(learned=cfg.learned_innovation_gate, co_rating=cfg.co_rating_innovation,
-                                                 anchor_ridge=cfg.innovation_anchor_ridge)
+                                                 kernel=cfg.kernel_history, anchor_ridge=cfg.innovation_anchor_ridge)
 
     def prepare(self,h):
         identity=None

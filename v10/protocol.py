@@ -24,17 +24,7 @@ def digest_tensors(*values):
     return digest.hexdigest()
 
 
-def validation_roles(data, settings, split_seed=2026, output=None, table_writer=None, *, locked_test=False,
-                     input_content_sha256=None):
-    """Keep original train/test. Split validation by *unique pair*, without Y.
-
-    Selection, probability fit, probability early stopping are disjoint. The
-    selection population is the same for ALL methods, including old baselines.
-    """
-    settings.validate()
-    out = copy.copy(data)
-    u, i, y = data.val_users, data.val_items, data.val_ratings_raw
-    pair = (u*int(data.num_items)+i).detach().cpu().numpy()
+def assign_validation_roles(pair, settings, split_seed):
     unique, inverse = np.unique(pair, return_inverse=True)
     if len(unique) < 3:
         raise ValueError("V8 requires at least three unique validation pairs")
@@ -46,7 +36,22 @@ def validation_roles(data, settings, split_seed=2026, output=None, table_writer=
     role[order[:ns]] = 0
     role[order[ns:ns+nf]] = 1
     roles = role[inverse]
-    if not settings.split_validation_roles:roles=np.zeros_like(roles)
+    return roles if settings.split_validation_roles else np.zeros_like(roles)
+
+
+def validation_roles(data, settings, split_seed=2026, output=None, table_writer=None, *, locked_test=False,
+                     input_content_sha256=None, inherited=None):
+    """Keep TRAIN and TEST fixed and partition Validation by unique pair without Y."""
+    settings.validate()
+    out = copy.copy(data)
+    u, i, y = data.val_users, data.val_items, data.val_ratings_raw
+    pair = (u*int(data.num_items)+i).detach().cpu().numpy()
+    if inherited is None:
+        roles = assign_validation_roles(pair, settings, split_seed)
+    else:
+        if set(pair) != inherited.keys():
+            raise ValueError('Refit monitor differs from the frozen Primary role subset')
+        roles = np.asarray([inherited[x] for x in pair], dtype=np.int64)
     select = torch.as_tensor(roles == 0, device=u.device)
     for name, value in vars(data).items():
         if name.startswith("val_") and torch.is_tensor(value) and value.ndim and len(value) == len(u):
@@ -66,6 +71,8 @@ def validation_roles(data, settings, split_seed=2026, output=None, table_writer=
                            role_sha256=out.v8_role_signature,
                            train_and_test_preserved=True, assignment_uses_ratings=False,
                            validation_roles_split=settings.split_validation_roles,protocol=settings.protocol)
+    out.v8_protocol['independent_mean_response'] = settings.independent_mean_response
+    out.v8_protocol['refit_roles_inherited'] = inherited is not None
     out.v8_protocol["data_signature"] = data_signature(out)
     if locked_test:
         out.v8_protocol['test_labels_sha256'] = digest_tensors(out.test_ratings_raw)
@@ -80,6 +87,17 @@ def validation_roles(data, settings, split_seed=2026, output=None, table_writer=
         else:table_writer(factory,target)
         (root/f"V8_PROTOCOL_{split_seed}.json").write_text(json.dumps(out.v8_protocol, indent=2))
     return out
+
+
+def calibration_view(data, role):
+    """Present the named held-out block through the Validation interface."""
+    if role not in ('fit', 'hold'):
+        raise ValueError('Expected calibration fit or hold')
+    view = copy.copy(data)
+    for part in ('users', 'items', 'ratings_raw'):
+        source = 'ratings' if part == 'ratings_raw' else part
+        setattr(view, f'val_{part}', getattr(data, f'v8_calibration_{role}_{source}'))
+    return view
 
 
 def data_signature(data):

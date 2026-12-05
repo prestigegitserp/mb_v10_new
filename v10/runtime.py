@@ -175,10 +175,15 @@ def installed(engine, options):
     def split(raw,spec,dc):
         # v10: sparsity/refit transforms travel inside the study configuration, so
         # they are applied in the isolated job worker that actually trains.
-        from .transforms import apply as apply_transform
+        from .transforms import apply as apply_transform, role_preserving_refit
         out=base_split(raw,spec,dc)
         settings=active["settings"]
-        return apply_transform(out,getattr(settings,"train_transform",{}) if settings is not None else {},dc.split_seed)
+        transform = settings.train_transform if settings is not None else {}
+        if transform.get('kind') == 'refit' and settings.independent_mean_response:
+            out, roles = role_preserving_refit(out, transform['monitor_fraction'], dc.split_seed, settings)
+            active.setdefault('refit_monitor_roles', {})[int(dc.split_seed)] = roles
+            return out
+        return apply_transform(out, transform, dc.split_seed)
     def inst(method, data, cfg, k, seed, device, init_mode=None):
         progress=active.get("progress")
         if progress is not None and progress.active and progress.active.get("model") is not None:
@@ -319,7 +324,7 @@ def installed(engine, options):
                 'leave_one_out_targets_seen','probability_targets_seen','spectral_oof_folds','spectral_mask_aligned',
                 'checkpoint_selection','warm_start_optimizer_steps',
                 'final_optimizer_steps','objective','radius_block_updates','bias_warmup_steps') if key in result}
-            for key in ("v8_routing","v8_probability","v8_execution","v8_response","source_lineage"):
+            for key in ("v8_routing","v8_probability","v8_execution","v8_response","v109_train_fits","source_lineage"):
                 if key in result:result["history"][-1][key]=result[key]
         prior=sum(restored_phases.values())
         result['v8_recovered_training_seconds']=prior
@@ -356,7 +361,8 @@ def installed(engine, options):
                                lambda path:factory().to_csv(path,index=False))
         data=validation_roles(data, active["settings"], data_cfg.split_seed, active["output"],
                               table_writer=role_table, locked_test=not active['validation_only'],
-                              input_content_sha256=active['publication_config']._v8_input_digest)
+                              input_content_sha256=active['publication_config']._v8_input_digest,
+                              inherited=active.get('refit_monitor_roles', {}).get(int(data_cfg.split_seed)))
         anchor=active["settings"].analysis_anchor
         if anchor:
             current=data_signature(data)
@@ -371,7 +377,7 @@ def installed(engine, options):
             raise ValueError("V8 source changed since configuration creation")
         previous = dict(active)
         active.update(settings=cfg.v8, output=cfg.output_dir, execution=cfg.execution,
-                      validation_only=cfg.validation_only,training_records=[],publication_config=cfg)
+                      validation_only=cfg.validation_only,training_records=[],publication_config=cfg,refit_monitor_roles={})
         supplied=getattr(cfg,"_v8_locked_specs",None)
         if supplied:active["locked_specs"]=supplied
         try:

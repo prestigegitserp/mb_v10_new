@@ -89,6 +89,8 @@ def build_jobs(pub, base, ks, mode="hybrid"):
             prefix = 'experimental' if name in EXPERIMENTAL_READOUTS or exploratory_1m else 'v104'
             if name in ('co_rating_anchor', 'train_anchor'):
                 prefix = 'v108'
+            if name in ('kernel_anchor', 'kernel_corating_anchor'):
+                prefix = 'v109'
             model_trial(method, f'{prefix}_{rank}_{name}', variant)
         record = (base.v8.optimized_models or {}).get(method)
         if record:
@@ -281,7 +283,9 @@ def build_jobs(pub, base, ks, mode="hybrid"):
                 else .30 if tag.startswith('v100x_')
                 else .40 if tag == 'v7_incumbent__Method6' and base.data.dataset == 'ml-100k'
                 else .45 if tag.startswith('paper_penalties=')
-                else .50 if tag.startswith(('v104_', 'v108_'))
+                else .46 if tag.startswith('v109_') and '_kernel_anchor__' in tag
+                else .49 if tag.startswith('v108_')
+                else .50 if tag.startswith(('v104_', 'v109_'))
                 else 1 if tag.startswith('v7_incumbent__')
                 else 8.7 if tag.startswith('autorec_context__')
                 else 2 if tag.startswith('prior_validated_v6')
@@ -555,6 +559,8 @@ def ablations(base):
                 changes[method]['no_train_anchor'] = dict(innovation_anchor_ridge=0.)
             if model.co_rating_innovation:
                 changes[method]['no_co_rating'] = dict(co_rating_innovation=False)
+            if model.kernel_history:
+                changes[method]['no_kernel_history'] = dict(kernel_history=False)
         changes[method]["no_response_correction"] = dict(response_shrinkage=False, checkpoint_response_fit=False,
                                                          conditional_response=False,
                                                          spectral_response=bool(model.joint_spectral_weight or model.spectral_innovation_weight),
@@ -600,6 +606,7 @@ def ablations(base):
                 cfg.v8.models[method].innovation_proposal_weight = 0.
                 cfg.v8.models[method].innovation_anchor_ridge = 0.
                 cfg.v8.models[method].co_rating_innovation = False
+                cfg.v8.models[method].kernel_history = False
             # Cutting a parent representation also removes its dependent readout;
             # disclose the resulting config in the ablation provenance table.
             if (method=="Method7" and not cfg.v8.models[method].identity_history) or (method=="Method3" and not cfg.v8.models[method].context_radius):
@@ -612,7 +619,7 @@ def ablations(base):
         for tag,overrides in (("geometry_only",dict(readout_mode="geometric", conditional_response=False,
                                                   spectral_response=False, spectral_neighbors=False,
                                                   joint_spectral_weight=0., spectral_innovation_weight=0., innovation_proposal_weight=0.,
-                                                  innovation_anchor_ridge=0., co_rating_innovation=False)),
+                                                  innovation_anchor_ridge=0., co_rating_innovation=False, kernel_history=False)),
                               ("decoder_only_null",dict(readout_mode="decoder")),
                               ("fixed_readout_gate",dict(readout_mode="coupled",readout_count_adaptive=False)),
                               ("no_collaborative_l2",dict(collaborative_l2=0.))):
@@ -639,7 +646,7 @@ def ablations(base):
                                               'linear_rating_history', 'no_conditional_response', 'no_spectral_response',
                                               'no_local_spectral', 'no_joint_probability', 'no_joint_spectral',
                                               'fixed_innovation_gate', 'no_spectral_innovation', 'no_innovation_proposal_loss',
-                                              'no_train_anchor', 'no_co_rating')]
+                                              'no_train_anchor', 'no_co_rating', 'no_kernel_history')]
     return result
 
 

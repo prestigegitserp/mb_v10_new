@@ -5,16 +5,24 @@ from torch import nn
 
 
 class SpectralInnovation(nn.Module):
-    def __init__(self, *, learned, co_rating=False, anchor_ridge=0.):
+    def __init__(self, *, learned, co_rating=False, kernel=False, anchor_ridge=0.):
         super().__init__()
         self.anchor_ridge = anchor_ridge
-        self.gate = nn.Sequential(nn.Linear(8+4*co_rating, 16), nn.Tanh(),
-                                  nn.Linear(16, 4+4*co_rating)) if learned else None
+        extra = 4*co_rating+2*kernel
+        self.gate = nn.Sequential(nn.Linear(8+extra, 16), nn.Tanh(),
+                                  nn.Linear(16, 4+extra)) if learned else None
         if self.gate is not None:
             nn.init.zeros_(self.gate[-1].weight)
             nn.init.zeros_(self.gate[-1].bias)
         if anchor_ridge:
-            self.register_buffer('anchor_weights', torch.zeros(9+8*co_rating))
+            self.register_buffer('anchor_weights', torch.zeros(9+2*extra))
+        channels = ['direction_difference', 'user_local', 'item_local']
+        if co_rating:
+            channels += ['user_corating_signed', 'user_corating_exposure', 'item_corating_signed', 'item_corating_exposure']
+        if kernel:
+            channels += ['user_kernel_delta', 'item_kernel_delta']
+        self.anchor_names = ['intercept', 'position', 'position_squared', *channels,
+                             *[name+'_by_position' for name in channels]]
 
     @staticmethod
     def _anchor_features(evidence, width, midpoint):
@@ -42,16 +50,37 @@ class SpectralInnovation(nn.Module):
             raise FloatingPointError('Nonfinite TRAIN anchor coefficients')
         self.anchor_weights.copy_(weights)
 
+    @torch.no_grad()
+    def anchor_diagnostics(self, evidence, target, *, width, midpoint, membership):
+        y = target.detach().double().cpu()
+        weights = self.anchor_weights.detach().double().cpu()
+        raw, fitted = [], []
+        for ev in evidence.split(32768):
+            point, design = self._anchor_features(ev.detach().double().cpu(), width, midpoint)
+            raw.append(point)
+            fitted.append(point+(design@weights).clamp(-.25*width, .25*width))
+        base_error, fit_error = y-torch.cat(raw), y-torch.cat(fitted)
+        rows = []
+        for fold in torch.unique(membership).tolist():
+            query = membership == fold
+            rows.append(dict(fold=fold, feature_fit_pairs=int((~query).sum()), anchor_fit_pairs=len(y),
+                             hold_pairs=int(query.sum()), raw_RMSE=float(base_error[query].square().mean().sqrt()),
+                             adjusted_RMSE=float(fit_error[query].square().mean().sqrt())))
+        return dict(role='TRAIN', feature_names=self.anchor_names, coefficients=weights.tolist(),
+                    penalty=self.anchor_ridge, sample_count=len(y), raw_fit_RMSE=float(base_error.square().mean().sqrt()),
+                    adjusted_fit_RMSE=float(fit_error.square().mean().sqrt()), feature_fold_diagnostics=rows,
+                    diagnostic_scope='in-sample ridge fit on pair-held-out TRAIN features', validation_used=False)
+
     def forward(self, means, evidence, history, users, items, *, width, midpoint, strength):
         user, item, user_local, item_local = evidence[:, :4].unbind(-1)
-        co_rating = evidence[:, 4:]/width
+        residual_views = evidence[:, 4:]/width
         n_user, n_item = history.user_counts[users], history.item_counts[items]
         features = torch.stack((n_user/(n_user+50.), n_item/(n_item+100.),
                                 (user-midpoint)/width, (item-midpoint)/width,
                                 (user-item).abs()/width, user_local/width, item_local/width,
                                 (user_local-item_local).abs()/width), -1)
-        features = torch.cat((features, co_rating), -1)
-        logits = (features.new_zeros((len(features), 4+co_rating.shape[-1]))
+        features = torch.cat((features, residual_views), -1)
+        logits = (features.new_zeros((len(features), 4+residual_views.shape[-1]))
                   if self.gate is None else self.gate(features))
         direction, local_user, local_item, innovation = logits[:, :4].unbind(-1)
         anchor = torch.lerp(user, item, torch.sigmoid(direction+.6))
@@ -63,7 +92,7 @@ class SpectralInnovation(nn.Module):
             # update using the very same fold-aligned TRAIN contexts.
             correction = .25*direction.tanh()*(item-user) + .35*(local_user.tanh()*user_local
                                                                  +local_item.tanh()*item_local)
-        correction = correction + .5*width*(logits[:, 4:].tanh()*co_rating).sum(-1)
+        correction = correction + .5*width*(logits[:, 4:].tanh()*residual_views).sum(-1)
         # An innovation can move outside the convex hull of the original
         # predictors. Its magnitude and the strength of its gate are bounded.
         scale = width*.25

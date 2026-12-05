@@ -10,6 +10,8 @@ import torch
 
 SCALES = (0., .25, .5, .75, 1., 1.25, 1.5, 2.)
 GEOMETRY_SCALES = (0., .25, .5, .75, 1.)
+BASE_BUFFERS = {'conditional_fitted': False, 'response_fitted': False,
+                'response_scale': 1., 'geometry_scale': 1.}
 
 
 def baseline(model, history, users, items):
@@ -24,13 +26,11 @@ def transform(prediction, base, scale, lo, hi):
 
 
 @torch.no_grad()
-def base_forecast(pub, model, data, split, chunk_size):
+def base_forecast(pub, model, data, split, chunk_size, *, force=False):
     """Score the frozen mean with validation-fitted mean adjustments disabled."""
-    controls = {'conditional_fitted': False, 'response_fitted': False,
-                'response_scale': 1., 'geometry_scale': 1.}
-    changes = [(buffer, buffer.clone(), base) for name, base in controls.items()
+    changes = [(buffer, buffer.clone(), base) for name, base in BASE_BUFFERS.items()
                if (buffer := getattr(model, name, None)) is not None and buffer.item() != base]
-    if not changes:
+    if not changes and not force:
         return None
     training = model.training
     model.eval()
@@ -45,6 +45,36 @@ def base_forecast(pub, model, data, split, chunk_size):
         for buffer, before, _ in changes:
             buffer.copy_(before)
         model.train(training)
+
+
+@torch.no_grad()
+def hold_check(model, data, hold):
+    from .conditional_response import HOLD_MIN_MSE_GAIN
+    if not any(bool(getattr(model, name, False)) for name in ('conditional_fitted', 'response_fitted')):
+        return dict(status='IDENTITY', hold_pairs=len(hold.val_users), test_used=False)
+    model.eval()
+
+    def loss():
+        preds = [model.predict_raw_pairs(data, u, i) for u, i in zip(
+            hold.val_users.split(model.cfg.batch_size), hold.val_items.split(model.cfg.batch_size), strict=True)]
+        error = torch.cat(preds).double()-hold.val_ratings_raw.double()
+        return float(error.square().mean()), float(error.abs().mean())
+
+    candidate, candidate_mae = loss()
+    controls = [(buffer, buffer.clone(), base) for name, base in BASE_BUFFERS.items()
+                if (buffer := getattr(model, name, None)) is not None]
+    for buffer, _, base in controls:
+        buffer.fill_(base)
+    model.clear_cache()
+    raw, raw_mae = loss()
+    accepted = raw-candidate > HOLD_MIN_MSE_GAIN
+    if accepted:
+        for buffer, value, _ in controls:
+            buffer.copy_(value)
+        model.clear_cache()
+    return dict(status='HOLD_ACCEPTED' if accepted else 'HOLD_IDENTITY', hold_pairs=len(hold.val_users),
+                hold_raw_RMSE=math.sqrt(raw), hold_candidate_RMSE=math.sqrt(candidate),
+                hold_raw_MAE=raw_mae, hold_candidate_MAE=candidate_mae, test_used=False)
 
 
 @torch.no_grad()

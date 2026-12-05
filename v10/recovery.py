@@ -59,6 +59,9 @@ def candidate_identity(model, data, config):
                 seed=model._v8_model_seed, source=implementation_signature(),
                 base_mean_selection=getattr(model, '_v108_base_mean_selection', False),
                 fixed_epochs=getattr(model, '_v104_fixed_epochs', False),
+                validation_role_sha256=getattr(data, 'v8_role_signature', None),
+                calibration_population={k: v for k,v in getattr(data, 'v8_protocol', {}).get('data_signature', {}).items()
+                                        if k.startswith('calibration_')},
                 triples=tensor_digest([getattr(data, role+'_'+part) for role in ('train','val')
                         for part in ('users','items','ratings_raw')]))
     return hashlib.sha256(json.dumps(spec, sort_keys=True, default=str).encode()).hexdigest()

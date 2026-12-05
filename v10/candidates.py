@@ -57,6 +57,11 @@ def audited_trials(dataset, anchor):
     train_anchor = dict(innovation, innovation_anchor_ridge=.001, response_shrinkage=False,
                         innovation_proposal_weight=.22 if dataset == 'ml-1m' else .35)
     co_rating_anchor = dict(train_anchor, co_rating_innovation=True)
+    kernel_anchor = dict(train_anchor, kernel_history=True,
+                         kernel_history_ridge=.075 if dataset == 'ml-1m' else .35,
+                         kernel_history_exposure=1.4 if dataset == 'ml-1m' else 2.,
+                         kernel_history_landmarks=192 if dataset == 'ml-1m' else 384)
+    kernel_corating = dict(kernel_anchor, co_rating_innovation=True)
     quadratic_conditional = ('quadratic_conditional', dict(quadratic_history=True, conditional_response=True))
     view_gate = ('adaptive_decoder_views', dict(adaptive_view_readout=True))
     centered = dict(history_signal='centered', full_history_weight=0.,
@@ -103,6 +108,8 @@ def audited_trials(dataset, anchor):
                         ('no_transport_support', dict(transport_enabled=False, support_readout_strength=.20)),
                         decoder],
             'Method7': [('local_spectral_response', local),
+                        ('kernel_anchor', kernel_anchor),
+                        ('kernel_corating_anchor', kernel_corating),
                         ('co_rating_anchor', co_rating_anchor),
                         ('train_anchor', train_anchor),
                         ('supervised_innovation', supervised_innovation),
@@ -139,6 +146,8 @@ def audited_trials(dataset, anchor):
                         ('prediction_emphasis', dict(prediction_weight=.75, mechanism_auxiliary_weight=.25)),
                         ('no_transport', dict(transport_enabled=False))],
             'Method7': [('local_spectral_response', dict(**quadratic[1], **local)),
+                        ('kernel_anchor', dict(**quadratic[1], **kernel_anchor)),
+                        ('kernel_corating_anchor', dict(**quadratic[1], **kernel_corating)),
                         ('co_rating_anchor', dict(**quadratic[1], **co_rating_anchor)),
                         ('train_anchor', dict(**quadratic[1], **train_anchor)),
                         ('supervised_innovation', dict(**quadratic[1], **supervised_innovation)),

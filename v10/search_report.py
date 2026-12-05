@@ -21,6 +21,12 @@ def generate_search_report(root,table,winners,ranked,*,plots=True):
         best["postfit_response_by_model_seed"]=json.loads(response.to_json(orient="records"))
         best_file.write_text(json.dumps(best,indent=2))
     tables=root/'publication'/'tables';figures=root/'publication'/'figures'
+    from . import fit_audit
+    from .reporting import _histories, _source_root
+    _, all_events, _ = _histories(root, False, table)
+    all_jobs = [(str(row.method), int(row.split_seed), int(row.model_seed), _source_root(root,row))
+                for _,row in table.iterrows()]
+    search_fits = fit_audit.write(tables/'candidate_fits', all_events.to_dict('records'), all_jobs)
     _write(table,tables/'search_all_candidates.csv')
     _write(winners,tables/'search_validation_winners.csv')
     _write(ranked,tables/'search_ranked_configurations.csv')
@@ -61,6 +67,7 @@ def generate_search_report(root,table,winners,ranked,*,plots=True):
     _write(sensitivity,tables/'hyperparameter_sensitivity.csv')
     if plots and len(summary):
         from .figures import _style,_save,_smoke
+        fit_audit.render(figures/'candidate_fits', search_fits, smoke=_smoke(root))
         with _style() as plt:
             methods=sorted(table.method.unique())
             cols=min(3,len(methods));rows=int(np.ceil(len(methods)/cols))

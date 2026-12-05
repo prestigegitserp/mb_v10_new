@@ -77,6 +77,7 @@ def run(pub, core, base, root, args):
                  selection='Primary validation winner and epoch budget',
                  training_data='TRAIN and VALIDATION except a deterministic monitor subset',
                  mean_checkpoint='last epoch of the frozen budget',
+                 preserves_primary_validation_roles=base.v8.independent_mean_response,
                  monitor_uses='metrics and the selected model postfit response or probability fitting',
                  test_used_for_selection=False)
     manifest = out / 'REFIT_PROTOCOL.json'

@@ -159,6 +159,10 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
     history,phases,auxiliary=_histories(root,combined,runs)
     _write(history,tables/"epoch_history.csv");_write(phases,tables/"phase_and_execution_diagnostics.csv")
     _write(auxiliary,tables/"auxiliary_phase_history.csv")
+    from . import fit_audit
+    audit_jobs = [(str(row.method), int(row.split_seed), int(row.model_seed), _source_root(root,row,combined))
+                  for _,row in runs.iterrows()]
+    fit_frames = fit_audit.write(tables, phases.to_dict('records'), audit_jobs)
     responses=[]
     if len(phases):
         for _,event in phases[phases.phase=="v8_response"].iterrows():
@@ -289,7 +293,9 @@ def generate_report(root,runs,*,validation_only=False,plots=True,combined=False,
     if not smoke:
         from .figures import _smoke
         smoke=_smoke(root)
-    if plots:_render(figures,runs,primary,history,pd.DataFrame(groups),pd.DataFrame(ecdf),pd.DataFrame(coverage),auxiliary,smoke=smoke)
+    if plots:
+        _render(figures,runs,primary,history,pd.DataFrame(groups),pd.DataFrame(ecdf),pd.DataFrame(coverage),auxiliary,smoke=smoke)
+        fit_audit.render(figures, fit_frames, smoke=smoke)
     if plots and any(row['partition']==primary for row in calibration):
         from .figures import _style,_save
         with _style() as plt:

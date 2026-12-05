@@ -215,13 +215,14 @@ def _train_mean(pub, model, data, trace):
     spectral_prior = None
     aligned_sampler = None
     oof_folds = 0
+    feature_folds = []
     if cfg.joint_spectral_weight or cfg.spectral_innovation_weight:
         from .spectral_training import FoldAlignedSampler, out_of_fold_views
         if cfg.spectral_innovation_weight:
             aligned_sampler = FoldAlignedSampler(sampler.inverse, cfg.spectral_innovation_folds)
         membership = aligned_sampler.membership if aligned_sampler is not None else None
         oof_folds = aligned_sampler.n_folds if aligned_sampler is not None else min(5, sampler.size)
-        spectral_prior = out_of_fold_views(data, cfg, sampler.inverse, membership=membership)
+        spectral_prior = out_of_fold_views(data, cfg, sampler.inverse, membership=membership, audit=feature_folds)
         if recovery.payload is None:
             model.spectral.fit(data)
             if cfg.innovation_anchor_ridge:
@@ -418,6 +419,10 @@ def _train_mean(pub, model, data, trace):
         objective += ' plus exact leave-one-out decoder reconstruction'
     elif cfg.full_history_weight:
         objective += ' plus labelled full-TRAIN reconstruction'
+    ridge_audit = {}
+    if cfg.innovation_anchor_ridge:
+        ridge_audit = model.innovation.anchor_diagnostics(spectral_prior, data.train_ratings_raw, width=model.width,
+                                                           midpoint=model.mid, membership=aligned_sampler.membership)
     return dict(best_epoch=best_epoch, best_val_RMSE=best, history=history,
                 checkpoint_selection=('fixed_epoch' if fixed_epochs else
                                       'calibrated_validation_rmse' if calibrated_selection else 'raw_validation_rmse'),
@@ -434,6 +439,7 @@ def _train_mean(pub, model, data, trace):
                 radius_block_targets_seen=radius_updates*len(data.train_users),
                 encoder_weight_decay=decay,
                 realized_encoder_direct_shrinkage=1-(1-cfg.lr*decay)**step_count,
+                v109_train_fits=dict(role='TRAIN', anchor=ridge_audit, fold_features=feature_folds),
                 elapsed_sec=time.perf_counter()-start)
 
 
@@ -716,11 +722,20 @@ def train_v8(pub, model, data, config, study):
             result["v8_routing"] = fit_router(pub, model, data)
         # Freeze the point mean BEFORE probability fitting. Method7 applies its
         # convex response to every member, preserving mixture/point consistency.
-        from .response import fit_response
-        result['v8_response'] = fit_response(model,data)
+        from .response import fit_response, hold_check
+        independent = getattr(getattr(study, 'v8', None), 'independent_mean_response', False)
+        response_data = data
+        if independent:
+            from .protocol import calibration_view
+            response_data = calibration_view(data, 'fit')
+        result['v8_response'] = fit_response(model, response_data)
         if model.cfg.conditional_response:
             from .conditional_response import fit
-            result['v8_response']['conditional'] = fit(model, data)
+            result['v8_response']['conditional'] = fit(model, response_data)
+        result['v8_response']['validation_role'] = 'response_fit' if independent else 'checkpoint_validation'
+        if independent:
+            result['v8_response']['hold'] = hold_check(model, data, calibration_view(data, 'hold'))
+            result['v8_response']['response_fit_pairs'] = len(response_data.val_users)
         if isinstance(model, Method7):
             if model.cfg.joint_probability_weight and model.cfg.prediction_weight:
                 model.shape_heads.requires_grad_(False)

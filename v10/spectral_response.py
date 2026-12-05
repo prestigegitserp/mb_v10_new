@@ -69,8 +69,11 @@ class SpectralResponse(nn.Module):
         self.degree_penalty = config.spectral_degree_penalty
         self.ridge = config.spectral_ridge
         self.neighbors = config.spectral_neighbors
+        self.kernel_settings = dict(ridge=config.kernel_history_ridge, exposure=config.kernel_history_exposure,
+                                    landmarks=config.kernel_history_landmarks) if config.kernel_history else None
         self._local = None
         self._co_rating = None
+        self._kernel_history = None
         self.register_buffer('user_codes', torch.zeros(num_users, self.rank))
         self.register_buffer('item_codes', torch.zeros(num_items, self.rank))
         self.register_buffer('user_decoder', torch.zeros(num_users, self.rank))
@@ -114,6 +117,22 @@ class SpectralResponse(nn.Module):
     def clear_cache(self):
         self._local = None
         self._co_rating = None
+        self._kernel_history = None
+
+    @torch.no_grad()
+    def kernel_history(self, data, users, items):
+        from .kernel_history import build_kernel_directions
+        if self._kernel_history is None or self._kernel_history[0] is not data:
+            u, i, y = _train_arrays(data)
+            bu, bi = self.user_bias.cpu().numpy(), self.item_bias.cpu().numpy()
+            r = y-float(self.center.cpu())-bu[u]-bi[i]
+            self._kernel_history = (data, *build_kernel_directions(u, i, r, (data.num_users, data.num_items),
+                                                                  **self.kernel_settings))
+        _, user, item = self._kernel_history
+        u, i = users.cpu().numpy(), items.cpu().numpy()
+        residuals = np.column_stack((user.predict(u, i), item.predict(i, u)))
+        bias = self.center+self.user_bias[users]+self.item_bias[items]
+        return bias[:, None]+torch.as_tensor(residuals, device=users.device)
 
     @torch.no_grad()
     def co_rating(self, data, users, items):

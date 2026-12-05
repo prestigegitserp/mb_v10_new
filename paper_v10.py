@@ -80,7 +80,7 @@ def parser():
     p.add_argument('--include-refit', action='store_true', default=None,
                    help="in 'all'/'develop'/'smoke': also run the separate fixed-epoch Refit phase")
     p.add_argument('--paired-response', action='store_true', default=None,
-                   help='On ML-100K/1M, select by base mean and report native and shared response on paired TEST')
+                   help='On ML-100K/1M, use disjoint selection, response fit and response hold for paired TEST')
     p.add_argument('--refit-monitor-fraction', type=float,
                    help='refit: share of VALIDATION held out (default 0.45 for ML-100K, 0.10 elsewhere)')
     p.add_argument('--search-all-splits', action='store_true', default=None,
@@ -222,7 +222,7 @@ def build_commands(a):
             common += ['--v8-paper-replay']
         supports_response = dataset in ('ml-100k', 'ml-1m')
         if a.paired_response and supports_response:
-            common += ['--v8-base-mean-selection']
+            common += ['--v8-base-mean-selection', '--v8-independent-mean-response']
         if a.methods:
             common += ['--methods', a.methods]
         if getattr(a, 'optimized_configs', None):

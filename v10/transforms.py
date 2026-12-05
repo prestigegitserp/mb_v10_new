@@ -58,6 +58,29 @@ def refit_roles(split, monitor_fraction, seed, minimum=30):
     return out
 
 
+def role_preserving_refit(split, monitor_fraction, seed, settings, minimum=30):
+    """Keep each Refit monitor in the same role it held before the merge."""
+    from .protocol import assign_validation_roles
+    val = np.flatnonzero(split['split'].to_numpy() == 'val')
+    users = split['userId'].to_numpy()
+    items = split['movieId'].to_numpy()
+    catalog = np.unique(items)
+    pairs = np.searchsorted(np.unique(users), users[val])*len(catalog)+np.searchsorted(catalog, items[val])
+    roles = assign_validation_roles(pairs, settings, seed)
+    fraction = min(1., max(monitor_fraction, minimum/len(np.unique(pairs))))
+    rng = np.random.default_rng(int(seed)+991)
+    kept = {}
+    for role in (0, 1, 2):
+        unique = np.unique(pairs[roles == role])
+        size = min(len(unique), max(1, round(fraction*len(unique))))
+        kept.update({int(pair): role for pair in rng.choice(unique, size, replace=False)})
+    out = split.copy()
+    values = out['split'].astype(object).to_numpy(copy=True)
+    values[val[~np.isin(pairs, list(kept))]] = 'train'
+    out['split'] = values
+    return out, kept
+
+
 MISSING_PROTOCOLS = {"aemc-mcar": "mcar", "aemc-mnar": "mnar"}
 
 
