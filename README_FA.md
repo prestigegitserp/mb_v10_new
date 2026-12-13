@@ -84,3 +84,7 @@ TEST هرگز در انتخاب تنظیمات، epoch یا وزن لاس است
 ```
 
 پوشه‌های `search/jobs/*` و `lossweights/jobs/*` آرشیو داخلی‌اند (برای ادامه و ممیزی) و لازم نیست باز شوند.
+
+## BHE-CF paper experiments
+
+[راهنمای بازتولید آزمایش‌های مقاله](docs/PAPER_REPRODUCTION_FA.md) و نوت‌بوک مرحلهٔ دوم `notebooks/V10_Paper_Reproduction_FA.ipynb`.

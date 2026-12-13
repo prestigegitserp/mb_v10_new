@@ -1,0 +1,15 @@
+{
+  "scope": "Predeclared fresh repeated-split evaluation. Configurations selected from development evidence only. All planned outcomes, including adverse, are retained. Old diagnostic cohort excluded.",
+  "datasets": ["ml-100k", "ml-1m"],
+  "split_seeds": [9101, 9102, 9103, 9104, 9105],
+  "model_seed": 11,
+  "model_seed_check": 29,
+  "ablation_split": 9101,
+  "primary_methods": ["BHE-CF", "Ridge anchor", "Bank MLP", "Bank boosting", "Bias-ALS", "AutoRec", "AEMC-NE"],
+  "refit_split": 9101,
+  "refit_validation_rule": "keep original calibration-fit and calibration-hold sets unchanged; move 80% of selection pairs into TRAIN by seeded ID-independent choice; train at primary-selected epochs",
+  "point_selection": "RMSE on selection only",
+  "shape_loss": "NLL with frozen mean; compare max-entropy, hard learned, soft mean penalty, free softmax and proportional odds. Shape fit and ridge tuning only on fit/hold.",
+  "budgets": {"BHE-CF_100k_epochs":110,"BHE-CF_1m_epochs":85,"baseline_cap":1000,"fixed_baseline_development_grid":true},
+  "note": "New split repetition is a random partition study on the same corpus, not new independent population samples. CPU-only environment; if interrupted, report completion counts and never select split based on TEST."
+}

@@ -1,0 +1,12 @@
+{
+  "movie_split": 9101,
+  "book_split": 9301,
+  "lean_epochs": [65, 130, 200],
+  "support_thresholds": [10, 20, 40],
+  "disagreement_thresholds": [0.2, 0.35, 0.5],
+  "shrinkage": [10, 40, 100],
+  "anchor_thresholds": [[2.25, 4.25], [2.5, 4.0], [2.75, 3.75]],
+  "ordinal_l2": [0.001, 0.01, 0.1],
+  "time_columns": [5, 6, 7, 18, 19, 20],
+  "risk_family_alpha": 0.05
+}

@@ -1,0 +1,9 @@
+numpy>=2.0,<3
+pandas>=2.2,<3
+scipy>=1.14,<2
+scikit-learn>=1.5,<2
+matplotlib>=3.8,<4
+threadpoolctl>=3.5
+filelock>=3.16
+# Install PyTorch 2.7 or later first from the official CPU wheel selector.
+xlsxwriter>=3.1

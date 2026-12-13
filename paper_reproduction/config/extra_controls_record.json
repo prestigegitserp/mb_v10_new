@@ -1,0 +1,5 @@
+{
+  "autorec_width_audit": {"dataset":"ml-100k","split":9101,"widths":[250,500,750],"selection":"validation RMSE only","registered_primary_width_unchanged":500},
+  "CF_NADE_S_local": {"orientation":"item","rank":24,"hidden":128,"hybrid_ordinal_weight":0.5,"learning_rate":0.002,"predictive_law":"regular softmax","selection":"validation NLL"},
+  "CF_NADE_S_capacity_sensitivity":{"datasets":["ml-100k","ml-1m"],"split":9101,"rank":50,"hidden":500,"hybrid_ordinal_weight":1.0,"learning_rate":0.001,"predictive_law":"normalized ordinal ranking likelihood","selection":"validation NLL","note":"Separate capacity/loss sensitivity, not pooled or selected by test performance."}
+}

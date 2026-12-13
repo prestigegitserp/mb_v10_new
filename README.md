@@ -14,3 +14,7 @@ python -m pytest -q tests
 python paper_v10.py --stage plan --profile paper --protocol aemc-paper --datasets ml-1m --paired-response --search-all-splits --output ./results_v110/aemc_1m
 python paper_v10.py --stage develop --output ./results_v110/aemc_1m --include-refit --device cuda
 ```
+
+## BHE-CF paper experiments
+
+[Paper reproduction guide](docs/PAPER_REPRODUCTION_FA.md) and the supplemental study notebook `notebooks/V10_Paper_Reproduction_FA.ipynb`.

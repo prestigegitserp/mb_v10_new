@@ -1,0 +1,12 @@
+{
+  "status": "Locked before any round-two test scoring; prior results motivated simplification, not winner selection.",
+  "movie_repeated_splits": [9101,9102,9103,9104,9105],
+  "new_confirmation_splits": [9201],
+  "non_movie": {"source":"CaseRec processed explicit BookCrossing mirror, git blob 5a6be31beef00c0bd75da6de3dded9109da7cd0e", "preprocessing":"iterative explicit 5-core by incidence only; affine 1..10 -> 1..5 for all models; no time/context attributes", "splits":[9301,9302,9303], "point_and_baseline_hyperparameters":"transfer ML-100K settings without test tuning"},
+  "lean": {"width":32,"epoch_cap":65,"steps_per_epoch":3,"eval_every":5,"patience_checks":8,"lr":0.003,"l2":100.0,"bias_l2":0.001,"fixed_gain":0.3210498719,"proposal_weight":0.12,"support_tau":10,"seed":11,"extra_seed":29,"seed_check_splits":[9101]},
+  "risk_response": {"direction":"tanh(proposal-anchor), with anchor/proposal in rating interval", "groups":"three binary predeclared features: min support >=20, anchor outside [2.5,4), abs(proposal-anchor)>=0.35","shrinkage_pseudo_pairs":40,"min_fit_count":20,"candidates":["zero","fixed","global","grouped"],"tail":"empirical positive excess over anchor absolute-error 95th quantile on Fit; require non-increase on Hold as well as MSE", "selection":"Hold only; choose minimum Hold MSE among admissible; zero is always admissible; no selection on Test"},
+  "same_inputs_stacking": "linear ridge and 16-unit GELU residual MLP on Fit with the identical anchor, proposal and context (27-column design); separate Hold checkpoint/acceptance, no Test selection",
+  "ordinal":"use hard linear and maximum entropy for Base and Shared-Full including median and mean actions; generic native ordinal support for BookCrossing; no test tuning",
+  "refit":"same original test, calibration fit and hold; fixed Lean Primary-selected epoch",
+  "reporting":"retain full architecture and all original cohorts; report complete lean variant even if worse. New split estimates descriptive and overlap MovieLens development data."
+}

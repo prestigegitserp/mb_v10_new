@@ -1,0 +1,46 @@
+{
+  "source": "Processed explicit BookCrossing (CaseRec data description); public research mirror",
+  "mirror": "https://github.com/rnaster/Matrix-factorization-techniques-for-recommender-systems/blob/7ef19febb284ccfa64812d569148697ed6525d06/data/book_ratings.dat",
+  "source_description": "https://github.com/caserec/Datasets-for-Recommender-Systems/blob/master/Processed%20Datasets/BookCrossing/README.md",
+  "source_blob_sha1": "5a6be31beef00c0bd75da6de3dded9109da7cd0e",
+  "source_sha256": "703c6efadfee9bd790354b230fe948c61f246ba5e3642c67ace96501de6667b3",
+  "normalized_sha256": "22847fc8aa0b49a569425714f24f66c338e2bca36c0c2d45215f85a7f9775b4f",
+  "reported_source_rows_in_readme": 62657,
+  "actual_source_data_rows": 62656,
+  "source_users": 1295,
+  "source_items": 14684,
+  "filtering": "iterative bipartite explicit 5-core, incidence only, preserve row order",
+  "core_iterations": [
+    [
+      62656,
+      1295,
+      14684
+    ],
+    [
+      39547,
+      1295,
+      3851
+    ],
+    [
+      39530,
+      1287,
+      3851
+    ],
+    [
+      39520,
+      1287,
+      3848
+    ]
+  ],
+  "ratings": 39520,
+  "users": 1287,
+  "items": 3848,
+  "density": 0.00798000798000798,
+  "native_min": 1,
+  "native_max": 10,
+  "native_step": 1,
+  "native_from_normalized": "1+(x-1)*9/4",
+  "timestamps": false,
+  "source_commit": "7ef19febb284ccfa64812d569148697ed6525d06",
+  "raw_pinned_url": "https://raw.githubusercontent.com/rnaster/Matrix-factorization-techniques-for-recommender-systems/7ef19febb284ccfa64812d569148697ed6525d06/data/book_ratings.dat"
+}

@@ -11,8 +11,11 @@ import json
 import os
 import re
 import shutil
+import zipfile
 from itertools import count
 from pathlib import Path
+
+from paper_reproduction import collect_revision
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
@@ -87,7 +90,7 @@ def discover_runs(source):
     return found
 
 
-def select_run_files(root, datasets, tables_only):
+def select_run_files(root, datasets, tables_only, include_predictions=False):
     selected = set()
 
     def add(directory, patterns):
@@ -191,6 +194,12 @@ def select_run_files(root, datasets, tables_only):
                 add(stage, ("*.csv", "*.json", "*.md", "*.jsonl"))
                 report(stage)
                 jobs(scope, stage, aggregate)
+            if include_predictions:
+                for phase in ("final", "refit"):
+                    for pattern in ("predictions/*.npz", "V8_PROTOCOL_*.json"):
+                        for path in (scope / phase).rglob(pattern):
+                            if path.is_file() and root in path.resolve().parents:
+                                selected.add(path)
             add(scope, ("kstudy/K_*/locked_test_runs.csv", "sparsity/keep_*/locked_test_runs.csv",
                         "synthetic_density/density_*/locked_test_runs.csv",
                         "convergence/publication/tables/study_all_runs.csv"))
@@ -208,8 +217,8 @@ def new_directory(requested):
             candidate = requested.with_name(f"{requested.name}_{number}")
 
 
-def copy_run(root, datasets, destination, tables_only):
-    sources, availability = select_run_files(root, datasets, tables_only)
+def copy_run(root, datasets, destination, tables_only, include_predictions=False):
+    sources, availability = select_run_files(root, datasets, tables_only, include_predictions)
     copied, failures = [], []
     for source in sources:
         relative = source.relative_to(root)
@@ -238,18 +247,37 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=Path("v10_analysis_copy"), metavar="FOLDER",
                         help="Destination folder (default: ./v10_analysis_copy).")
     parser.add_argument("--tables-only", action="store_true", help="Copy data, logs and metadata only.")
+    parser.add_argument("--paper-repro", type=Path, action="append", default=[])
+    parser.add_argument("--paper-work", type=Path, help="Alternate revision_work for one report-only replay.")
+    parser.add_argument("--include-paper-pairs", action="store_true", help="Include manuscript and legacy extension NPZ arrays.")
+    parser.add_argument("--include-paper-checkpoints", action="store_true", help="Include final manuscript checkpoints.")
+    parser.add_argument("--include-predictions", action="store_true", help="Include original locked final/refit NPZ archives.")
+    parser.add_argument("--zip", action="store_true", help="ZIP the selected collection.")
     args = parser.parse_args(argv)
-    if not any(getattr(args, flag) for flag in options.values()):
-        parser.error('Supply a versioned run folder, for example --v1006 FOLDER.')
-
+    if not args.paper_repro and not any(getattr(args, flag) for flag in options.values()):
+        parser.error("Supply --paper-repro FOLDER or a versioned study folder.")
+    papers = set()
     studies = {}
     try:
         for version, flag in options.items():
             for folder in getattr(args, flag):
-                for root, dataset in discover_runs(folder.expanduser().resolve()):
-                    studies.setdefault((version, root), set()).add(dataset)
+                source = folder.expanduser().resolve()
+                if version == "v10.0.10" and collect_revision.is_study(source):
+                    papers.add(source)
+                else:
+                    for root, dataset in discover_runs(source):
+                        studies.setdefault((version,root),set()).add(dataset)
+        for folder in args.paper_repro:
+            matches = collect_revision.discover(folder.expanduser().resolve())
+            if not matches:
+                raise ValueError(f"No manuscript outputs at {folder}")
+            papers.update(matches)
+        paper_work = args.paper_work.expanduser().resolve() if args.paper_work else None
+        if paper_work and len(papers) != 1:
+            raise ValueError("--paper-work requires exactly one paper result directory.")
         output = args.output.expanduser().resolve()
-        if any(output == root or root in output.parents for _, root in studies):
+        sources = {root for _,root in studies} | papers | ({paper_work} if paper_work else set())
+        if any(output == root or root in output.parents for root in sources):
             raise ValueError("Choose a destination outside the selected run folders.")
     except (OSError, ValueError) as error:
         parser.error(str(error))
@@ -258,14 +286,33 @@ def main(argv=None):
     results = []
     for (version, root), datasets in studies.items():
         target = new_directory(output / version / root.name)
-        record = copy_run(root, datasets, target, args.tables_only)
+        record = copy_run(root, datasets, target, args.tables_only, args.include_predictions)
         results.append({"version": version, **record})
+    for root in sorted(papers):
+        target = new_directory(output / "paper_reproduction" / root.name)
+        try:
+            results.append(collect_revision.collect(root,paper_work or root/"revision_work",target,
+                tables_only=args.tables_only,pairs=args.include_paper_pairs,checkpoints=args.include_paper_checkpoints))
+        except OSError as error:
+            parser.error(str(error))
     total = sum(result["bytes"] for result in results)
     manifest = output / "COLLECTION_MANIFEST.json"
     manifest.write_text(json.dumps({"runs": results, "total_bytes": total}, ensure_ascii=False,
                                    indent=2) + "\n", encoding="utf-8")
     print(f"Total: {total / 1_000_000:.2f} MB | {manifest}")
-    return int(any(result["copy_errors"] or not result["files"] for result in results))
+    failed = any(result["copy_errors"] or not result["files"] for result in results)
+    if args.zip and not failed:
+        target = output.with_name(output.name+".zip")
+        for number in count(2):
+            if not target.exists():
+                break
+            target = output.with_name(f"{output.name}_{number}.zip")
+        with zipfile.ZipFile(target,"x",compression=zipfile.ZIP_DEFLATED,compresslevel=4) as archive:
+            for path in sorted(output.rglob("*")):
+                if path.is_file():
+                    archive.write(path,path.relative_to(output).as_posix())
+        print(f"ZIP: {target}")
+    return int(failed)
 
 
 if __name__ == "__main__":
