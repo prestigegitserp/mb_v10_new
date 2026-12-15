@@ -106,6 +106,7 @@ def main():
                  "compact_kernel_splits": extension["confirmation_splits"][:1 if args.first_split else None]
                  if args.kernel_all_splits else [extension["kernel_audit_split"]],
                  "time_free": extension["time_audit_split"], "temporal": extension["temporal_split"],
+                 "isolated_base_fit": extension["kernel_audit_split"],
                  "runtime": None if args.first_split else extension["benchmark_split"]}
             for ds in data if ds != "bookcrossing_case"
         },

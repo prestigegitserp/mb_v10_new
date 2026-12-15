@@ -62,6 +62,13 @@ def run_cohort(dataset, split, scope, controls, threads, kernel_device):
             raise ValueError(f"{configuration} defines the already selected kernel device for this split.")
         if not configuration.exists():
             atomic_json(configuration, {"device": kernel_device})
+    lock_path = root / "LOCK.json"
+    ready = False
+    if lock_path.is_file() and all((root / name).is_file() for name in ("responses.npz", "round2_metrics.csv")):
+        ready = set(controls).issubset(json.loads(lock_path.read_text())["frozen_base"])
+    if scope == "confirmation" and split == PLAN["kernel_audit_split"] and not ready:
+        run_script("profile_base_fits.py", (dataset, split, "--threads", threads,
+                                           "--controls", ",".join(controls)), env)
     run_script("lean_round2.py", (dataset, split, "--threads", threads, "--controls", ",".join(controls)), env)
     run_script("round2_prob.py", ("--dataset", dataset, "--split", split, "--phase", "primary",
                                 "--all-treatments"), env)

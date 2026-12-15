@@ -265,6 +265,11 @@ def main():
         missing = sorted(set(PLAN["kernel_controls"]) - lock["frozen_base"].keys())
         availability.append({"study": "kernels", "dataset": dataset, "split": split,
                              "status": "pending" if missing else "complete", "missing": " ".join(missing)})
+        measures = WORK / "followup" / "confirmation" / "fit_resources" / dataset / str(split)
+        missing_fits = [f"{name}.json" for name in ("bank", "lean", *PLAN["core_controls"])
+                        if not (measures / f"{name}.json").is_file()]
+        availability.append({"study": "isolated_training", "dataset": dataset, "split": split,
+                             "status": "pending" if missing_fits else "complete", "missing": " ".join(missing_fits)})
         timing = WORK / "runtime" / dataset / str(PLAN["benchmark_split"]) / "isolated_query.csv"
         availability.append({"study": "runtime", "dataset": dataset, "split": PLAN["benchmark_split"],
                              "status": "complete" if timing.is_file() else "pending",
@@ -297,6 +302,25 @@ def main():
         tables["isolated_query"] = pd.concat(timings, ignore_index=True)
         draw_comparison(tables["isolated_query"], "referee_isolated_query", "code", "mode",
                         "warm_median_sec", "Warm query latency (s, log scale)", use_log=True)
+    isolated_fits = []
+    for folder in sorted((WORK / "followup/confirmation/fit_resources").glob("*/*")):
+        if folder.parts[-2] not in datasets:
+            continue
+        bank_path = folder / "bank.json"
+        bank = json_file(bank_path) if bank_path.is_file() else {}
+        for path in sorted(folder.glob("*.json")):
+            if path.name == "bank.json":
+                continue
+            row = json_file(path)
+            charge = bank.get("bank_sec") if row["requires_bank"] else 0.
+            row.update(
+                isolated_bank_sec=charge,
+                isolated_bank_peak_rss_bytes=bank.get("peak_rss_bytes") if row["requires_bank"] else None,
+                accounted_base_fit_sec=None if charge is None else row["head_with_frozen_bank_sec"] + charge,
+            )
+            isolated_fits.append(row)
+    if isolated_fits:
+        tables["isolated_training"] = pd.DataFrame(isolated_fits)
     if "temporal_support_errors" in tables:
         temporal = tables["temporal_support_errors"]
         shown = temporal[(temporal["mode"] == "base") & temporal.code.isin(["lean", "full", "anchor", "aemc"])]
@@ -308,6 +332,8 @@ def main():
         "confirmation_paired": ["dataset", "mode", "against", "splits", "mean_RMSE_difference", "lean_wins"],
         "time_free_paired": ["dataset", "mode", "code", "delta_RMSE", "delta_MAE"],
         "isolated_query": ["dataset", "code", "mode", "test_pairs", "warm_median_sec", "process_peak_rss_bytes"],
+        "isolated_training": ["dataset", "code", "device", "head_with_frozen_bank_sec", "isolated_bank_sec",
+                              "accounted_base_fit_sec", "peak_rss_bytes", "isolated_bank_peak_rss_bytes"],
         "decision_errors": ["study", "dataset", "phase", "split", "mode", "code", "head", "nearest_MAE", "median_MAE"],
     }
     for name, columns in layout.items():
