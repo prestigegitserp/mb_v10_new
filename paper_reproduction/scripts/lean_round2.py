@@ -21,6 +21,7 @@ S=PLAN['lean'];ETA=float(S['fixed_gain'])
 EPS=4e-5
 R2=WORK/'round2_runs'
 MKEY={'full':'BHE-CF complete','anchor':'Ridge anchor','mlp':'Bank MLP','boost':'Bank boosting','als':'Residual ALS','autorec':'AutoRec','aemc':'AEMC-NE','lean':'BHE-CF lean','lean29':'BHE-CF lean (seed 29)'}
+MKEY.update(sparsefc_local="SparseFC (local, compact)", glocalk_local="GLocal-K (local, compact)")
 
 def save(obj,path):
     path.parent.mkdir(parents=True,exist_ok=True);tmp=path.with_suffix('.tmp')
@@ -234,9 +235,30 @@ def run(ds,split,phase,threads,controls,seedcheck=False):
         fixed=torch.load(R2/ds/str(split)/'primary'/'lean.pt',weights_only=True,map_location='cpu')['report']['selected_epoch']
     pk=lean_train(b,d,roles,ridge,out/'lean.pt',11,fixed)
     if seedcheck:lean_train(b,d,roles,ridge,out/'lean29.pt',29,None)
-    all_p={};reports={}
+    all_p={};reports={};components={}
     for k in controls:
         f=original/(k+'.pt') if (original/(k+'.pt')).is_file() else out/(k+'.pt')
+        reuse_work = os.environ.get("BHE_REUSE_RECON_WORK")
+        if (reuse_work and k in {"autorec", "aemc"} and not f.exists()
+                and d.study_protocol.get("cohort_design") == "time-free"):
+            reuse = Path(reuse_work)
+            relative = Path(ds) / str(split) / phase
+            previous = reuse / "round2_runs" / relative
+            if (previous / "LOCK.json").is_file() and (previous / "cohort.json").is_file():
+                lock = json.loads((previous / "LOCK.json").read_text())
+                cohort = json.loads((previous / "cohort.json").read_text())
+                before = cohort["roles"]["data_signature"]
+                after = d.study_protocol["data_signature"]
+                same_pairs = cohort["source"] == tag["source"] and tag["test_digest"] == cohort["test_digest"]
+                same_pairs &= all(before[key] == value for key, value in after.items() if key != "train_sha256")
+                if same_pairs:
+                    for folder in (reuse / "runs" / relative, previous):
+                        candidate = folder / (k + ".pt")
+                        if candidate.is_file() and hashfile(candidate) == lock["frozen_base"].get(k):
+                            reused = torch.load(candidate, map_location="cpu", weights_only=True)
+                            reused["report"] = dict(reused["report"], paired_timestamp_insensitive_fit=True)
+                            save(reused, f)
+                            break
         if not f.exists():
             print('ROUND2 FIT',ds,split,k,flush=True)
             if k in ('autorec','aemc'):
@@ -251,10 +273,17 @@ def run(ds,split,phase,threads,controls,seedcheck=False):
                     os.environ.pop('BHE_SAVE_POINT_STATE',None)
                     os.environ.pop('BHE_POINT_RECOVERY_DIR',None)
             elif k in ('anchor','mlp','boost','als'):pred,report=auxiliary_predictions(b,d,cfg,ridge,roles,k);special={}
+            elif k in ("sparsefc_local", "glocalk_local"):
+                from kernel_comparators import fit_kernel_comparator
+                pred, report = fit_kernel_comparator(k, d, roles, ds)
+                special = {}
             else:raise ValueError(k)
             save({'pred':pred,'report':report,**special},f)
         pack=torch.load(f,map_location='cpu',weights_only=False)
-        all_p[k]=pack['pred'];reports[k]=pack['report'];del pack
+        all_p[k]=pack['pred'];reports[k]=pack['report']
+        if k == "full":
+            components = pack.get("complete_components", {})
+        del pack
     for k in ['lean','lean29']:
         if (out/(k+'.pt')).exists():
             z=torch.load(out/(k+'.pt'),map_location='cpu',weights_only=True);all_p[k]=z['pred'];reports[k]=z['report']
@@ -268,8 +297,12 @@ def run(ds,split,phase,threads,controls,seedcheck=False):
     raw['policy']={k:v for k,v in risk_preds.items()}
     # Store each role, with TEST labels kept separate up to this point.
     flat={mode+'__'+k+'__'+r:v.detach().cpu().numpy().astype('float32') for mode,models in raw.items() for k,p in models.items() for r,v in p.items()}
+    for key, tensor in components.items():
+        flat["complete_" + key] = tensor.numpy()
     for k in ['fit','hold','val']:flat[k+'_y']=roles[k][2].numpy()
     h=make_history(d)
+    if d.study_protocol.get("cohort_design") == "temporal":
+        flat["test_warm_pair"] = ((h.user_counts[d.test_users] > 0) & (h.item_counts[d.test_items] > 0)).numpy()
     for k,(u,i,yy) in roles.items():
         flat[k+'_features']=torch.cat([h.user_features[u],h.item_features[i]],1).numpy()
         flat[k+'_users']=u.numpy();flat[k+'_items']=i.numpy()

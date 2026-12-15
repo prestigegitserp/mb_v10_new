@@ -1,6 +1,7 @@
 """Post-fit decision diagnostic: continuous mean, round-to-nearest level, median.
 This isolates simple discretization from using the distribution's quantile.
 """
+import argparse
 from pathlib import Path
 import numpy as np,pandas as pd,json
 from round2_prob import tilt
@@ -24,4 +25,17 @@ def run(path):
                          median_minus_nearest_MAE=ma-ra,action_disagreement=float(np.mean(med!=near)),test_pairs=len(y)))
     pd.DataFrame(rows).to_csv(path/'ordinal_rounding_actions.csv',index=False);p.close();z.close()
 if __name__=='__main__':
-    for p in sorted(R.glob('*/*/*')):run(p)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dataset")
+    parser.add_argument("--split", type=int)
+    parser.add_argument("--phase")
+    args = parser.parse_args()
+    for path in sorted(R.glob("*/*/*")):
+        dataset, split, phase = path.parts[-3:]
+        if args.dataset and args.dataset != dataset:
+            continue
+        if args.split is not None and str(args.split) != split:
+            continue
+        if args.phase and args.phase != phase:
+            continue
+        run(path)

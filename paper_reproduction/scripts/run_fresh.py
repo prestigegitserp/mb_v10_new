@@ -26,6 +26,7 @@ from bhe.autorec import AutoRecConfig,ItemAutoRec
 from bhe.conditional_response import _inputs,fit_design,_shift
 
 from study_paths import ARTIFACT as ROOT, WORK, DATA
+from review_cohorts import temporal_partition
 PKG=ROOT
 PLAN=json.load(open(ROOT/'config/study_plan.json'))
 ALIASES={'full':'BHE-CF','anchor':'Ridge anchor','mlp':'Bank MLP','boost':'Bank boosting','als':'Residual ALS',
@@ -41,6 +42,9 @@ def cfg_for(ds):
     return replace(cfg,max_epochs=110 if ds!='ml-1m' else 85,encoder_decay_reference_epochs=70 if ds!='ml-1m' else 85,
                    val_patience=12,probability_fit=False, response_shrinkage=False,calibrate_geometry=False).validate()
 def make_data(ds,split,phase):
+    cohort = os.environ.get("BHE_PAPER_COHORT", "random")
+    if cohort not in {"random", "time-free", "temporal"}:
+        raise ValueError(f"Unknown cohort design: {cohort}")
     if ds=='bookcrossing_case':
         path=DATA/ds/'ratings.tsv'
         f=pd.read_csv(path,sep='\t',names=['u','i','rating']);ts=None
@@ -51,10 +55,17 @@ def make_data(ds,split,phase):
     u=pd.factorize(f.u,sort=True)[0];i=pd.factorize(f.i,sort=True)[0]
     y=f.rating.to_numpy(np.float32)
     n=len(f);nu=int(u.max()+1);ni=int(i.max()+1)
-    order=np.random.default_rng(split).permutation(n);a=round(.855*n);b=a+round(.045*n)
-    tr=np.sort(order[:a]);va=np.sort(order[a:b]);te=np.sort(order[b:])
     settings=StudyConfig(protocol='aemc-paper',base_mean_selection=True,independent_mean_response=True)
-    roles=assign_validation_roles(u[va]*ni+i[va],settings,split)
+    if cohort == "temporal":
+        if phase != "primary":
+            raise ValueError("The chronological diagnostic is defined for Primary only.")
+        (tr, selection, fit, hold, te), time_audit = temporal_partition(u, i, ts, ni)
+        va = np.concatenate((selection, fit, hold))
+        roles = np.repeat((0, 1, 2), (len(selection), len(fit), len(hold)))
+    else:
+        order=np.random.default_rng(split).permutation(n);a=round(.855*n);b=a+round(.045*n)
+        tr=np.sort(order[:a]);va=np.sort(order[a:b]);te=np.sort(order[b:])
+        roles=assign_validation_roles(u[va]*ni+i[va],settings,split)
     inherited=None
     if phase=='refit':
         selection=va[roles==0]
@@ -63,6 +74,8 @@ def make_data(ds,split,phase):
         tr=np.sort(np.r_[tr,va[~keep_mask]])
         va,roles=va[keep_mask],roles[keep_mask]
         inherited=dict(zip((u[va]*ni+i[va]).tolist(),roles.tolist()))
+    if cohort == "temporal":
+        inherited = dict(zip((u[va] * ni + i[va]).tolist(), roles.tolist(), strict=True))
     d=SimpleNamespace(num_users=nu,num_items=ni,rating_min=1.,rating_max=5.,rating_step=4./9. if ds=='bookcrossing_case' else 1.)
     for name,idx in [('train',tr),('val',va),('test',te)]:
         setattr(d,name+'_users',torch.tensor(u[idx],dtype=torch.long))
@@ -70,8 +83,13 @@ def make_data(ds,split,phase):
         # TEST labels remain separate until all named point fits are recorded.
         if name!='test':setattr(d,name+'_ratings_raw',torch.tensor(y[idx]))
         else:setattr(d,'test_ratings_raw',torch.zeros(len(idx)))
-    if ts is not None:d.train_timestamps=torch.tensor(ts[tr],dtype=torch.float64)
+    if ts is not None and cohort != "time-free":
+        d.train_timestamps = torch.tensor(ts[tr], dtype=torch.float64)
     d=validation_roles(d,settings,split,inherited=inherited)
+    if cohort != "random":
+        d.study_protocol.update(cohort_design=cohort, train_timestamps_used=hasattr(d, "train_timestamps"))
+    if cohort == "temporal":
+        d.study_protocol.update(temporal_windows=time_audit, refit_roles_inherited=False)
     return d,torch.tensor(y[te]),{'file':path.name,'sha256':hashlib.file_digest(path.open('rb'),'sha256').hexdigest()}
 def slices(data):
     x={}
@@ -267,7 +285,7 @@ def neural_train(b,d,cfg,roles,which,seed,fixed_epoch=None):
     started=time.perf_counter()
     try:
         info=train_point(api,mod,d,cc,SimpleNamespace(study=StudyConfig(protocol='aemc-paper',base_mean_selection=True,independent_mean_response=True)))
-        mod.eval();pred={};mem={};shape={};lat=0.
+        mod.eval();pred={};mem={};shape={};lat=0.;components={}
         with torch.no_grad():
             h,s=mod.eval_state()
             for k,(u,i,y) in roles.items():
@@ -275,6 +293,12 @@ def neural_train(b,d,cfg,roles,which,seed,fixed_epoch=None):
                 means=mod.member_predictions(h,s,u,i,spectral_prior=ev)
                 p=means.mean(0);pred[k]=p.detach().cpu()
                 if k=='test':lat=time.perf_counter()-t
+                if k == "test" and which == "full":
+                    anchor, correction, _, _ = mod.innovation.components(
+                        ev, h, u, i, width=mod.width, midpoint=mod.mid,
+                        strength=cc.spectral_innovation_weight,
+                    )
+                    components = {"test_anchor": anchor.cpu(), "test_evidence_correction": correction.cpu()}
                 if which in ('full','seed29'):
                     fs=torch.stack([mod._shape_features(h,part,means[j],u,i) for j,part in enumerate(s['members'])])
                     mem[k]=means.detach().cpu();shape[k]=fs.detach().cpu()
@@ -284,6 +308,8 @@ def neural_train(b,d,cfg,roles,which,seed,fixed_epoch=None):
                 'best_at_cap':info['best_checkpoint_at_budget'],'optimizer_steps':info['mean_optimizer_steps'],
                 'history':info['history'],'config':asdict(cc)}
         special={'member_means':mem,'shape_features':shape}
+        if components:
+            special["complete_components"] = components
         if os.environ.get('BHE_SAVE_POINT_STATE')=='1':
             special['model_state']={k:v.detach().cpu().clone() for k,v in mod.state_dict().items()}
         return pred,report,special
@@ -340,21 +366,27 @@ def baseline_train(ds,d,roles,which,seed,fixed_epoch=None,overrides=None):
     return pred,{'fit_sec':time.perf_counter()-started,'parameters':sum(p.numel() for p in mod.parameters()),
            'selection':scores(pred['val'],roles['val'][2])[0],'selected_epoch':info['best_epoch'],'epoch_cap':cfg.max_epochs,'config':asdict(cfg),'history':info.get('history',[]),'input_algebra':algebra}
 
+def response_design(h, p, ev, u, i, ridge, mode):
+    model = SimpleNamespace(
+        cfg=SimpleNamespace(spectral_response=True, spectral_neighbors=True),
+        mid=3., half=2., lo=1., hi=5., width=4.,
+    )
+    mat, point, low, high = _inputs(model, h, p, {"spectral_innovation_evidence": ev[:, :4]}, u, i)
+    if mode == "bank_shared":
+        anchor = ridge.anchor_point(ev, 4., 3.)
+        cu, ci = h.user_counts[u], h.item_counts[i]
+        su, si = cu / (cu + 50.), ci / (ci + 100.)
+        pool = .5 * (ev[:, 0] + ev[:, 1])
+        extra = torch.stack((ev[:, 4] + pool - p, ev[:, 5] + pool - p, ev[:, 6] + pool - p, anchor - p), -1)
+        mat = torch.cat((mat, extra, extra * su[:, None], extra * si[:, None]), 1)
+    return mat, point, low, high
+
+
 def shared_views(d,b,roles,all_preds,ridge,mode,*,all_roles=False):
-    # The initial shared family uses the same spectral+local TRAIN features for all;
-    # bank-matched correction adds the kernel, factor and common anchor deltas.
     h=make_history(d)
-    model=SimpleNamespace(cfg=SimpleNamespace(spectral_response=True,spectral_neighbors=True),mid=3.,half=2.,lo=1.,hi=5.,width=4.)
     def design(k,p):
-        u,i,y=roles[k];ev=b['role_views'][k]
-        mat,point,low,high=_inputs(model,h,p,{'spectral_innovation_evidence':ev[:,:4]},u,i)
-        if mode=='bank_shared':
-            a=ridge.anchor_point(ev,4.,3.)
-            cu,ci=h.user_counts[u],h.item_counts[i];su=cu/(cu+50.);si=ci/(ci+100.)
-            pool=.5*(ev[:,0]+ev[:,1])
-            extra=torch.stack([ev[:,4]+pool-p,ev[:,5]+pool-p,ev[:,6]+pool-p,a-p],-1)
-            mat=torch.cat([mat,extra,extra*su[:,None],extra*si[:,None]],1)
-        return mat,point,low,high
+        u,i,_=roles[k]
+        return response_design(h, p, b['role_views'][k], u, i, ridge, mode)
     adjusted={};details={}
     for name,x in all_preds.items():
         # same penalty family and acceptance rule; all models receive same data & features

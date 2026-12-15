@@ -1,0 +1,19 @@
+{
+  "confirmation_splits": [9511, 9512, 9513, 9514, 9515],
+  "time_audit_split": 9101,
+  "temporal_split": 9601,
+  "benchmark_split": 9201,
+  "core_controls": ["anchor", "full", "mlp", "boost", "als", "autorec", "aemc"],
+  "kernel_controls": ["sparsefc_local", "glocalk_local"],
+  "kernel_audit_split": 9511,
+  "kernel": {
+    "width": 128,
+    "batch_items": 128,
+    "local_epochs": 60,
+    "global_epochs": 25,
+    "patience": 8,
+    "lr": 0.003,
+    "weight_decay": 0.001,
+    "kernel_penalty": 0.0001
+  }
+}

@@ -68,6 +68,8 @@ def verify(root, datasets=None):
                 rm=lambda x:np.sqrt(np.mean(((x-y)*scale)**2))
                 ma=lambda x:np.mean(abs((x-y)*scale))
                 diff=max(abs(nll-r.NLL),abs(rps-r.RPS),abs(rm(mu)-r.mean_RMSE),abs(ma(mu)-r.mean_MAE),abs(rm(med)-r.median_RMSE),abs(ma(med)-r.median_MAE))
+                if hasattr(r, "normalized_RPS"):
+                    diff = max(diff, abs(rps / (L - 1) - r.normalized_RPS))
                 assert diff<1e-6,(path,key,diff)
                 results['max_probability_metric_abs_difference']=max(results['max_probability_metric_abs_difference'],diff)
                 results['probability_reconstructed']+=1

@@ -1,8 +1,8 @@
 # BHE-CF manuscript study
 
 Run the companion from the repository root with `python reproduce_paper_v10.py --stage plan`.
-The guide at [docs/PAPER_REPRODUCTION_FA.md](../docs/PAPER_REPRODUCTION_FA.md) lists the smoke,
-lean, complete manuscript, review, replay, legacy and collection commands.
+The [10.0.11 guide](../docs/PAPER_REPRODUCTION_10_0_11_FA.md) gives the complete and
+staged commands, the five prospective partitions, the targeted audits and the replay archive layout.
 
 The embedded `bhe/` package freezes the complete reference and the compact bilateral
 estimator used in the manuscript. The normal `v10/` training path is shared by previous

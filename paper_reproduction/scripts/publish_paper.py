@@ -121,21 +121,31 @@ def diagram():
 def checkpoint_audit(datasets):
     import torch
     traces=[];main=[]
-    paths=[*(WORK/"round2_runs").glob("*/*/*/lean*.pt"),*(WORK/"seed_extension").glob("*/*/lean29.pt")]
+    models = [*(WORK/"round2_runs").glob("*/*/*/lean*.pt"),*(WORK/"seed_extension").glob("*/*/lean29.pt")]
+    sidecars = [*(WORK/"round2_runs").glob("*/*/*/lean*_selection.json"),
+                *(WORK/"seed_extension").glob("*/*/lean29_selection.json")]
+    paths = {*models, *(p.with_name(p.name.removesuffix("_selection.json") + ".pt") for p in sidecars)}
     for path in sorted(paths):
         if "resume" in path.name:
             continue
         ds,split,phase=(*path.parts[-3:-1],"primary") if "seed_extension" in path.parts else path.parts[-4:-1]
         if ds not in datasets:
             continue
-        report=torch.load(path,weights_only=True,map_location="cpu")["report"]
+        record_path = path.with_name(path.stem + "_selection.json")
+        if path.is_file():
+            saved = torch.load(path, weights_only=True, map_location="cpu")["report"]
+            report = {"sha256": digest(path), **saved}
+            if WORK.is_relative_to(OUTPUT):
+                write(record_path, report)
+        else:
+            report = json.loads(record_path.read_text(encoding="utf-8"))
         hist=report["history"];e=report["selected_epoch"];cap=report["epoch_cap"]
         chosen=next(z["selection_RMSE"] for z in hist if z["epoch"]==e)
         if report.get("fixed_epoch") is None and abs(chosen-min(row["selection_RMSE"] for row in hist))>1e-7:
             raise ValueError(f"Lean selection mismatch: {path}")
         tag=dict(dataset=ds,split=int(split),phase=phase,seed=report["seed"])
         main.append(dict(**tag,selection_RMSE=chosen,best_epoch=e,epoch_cap=cap,last_epoch=hist[-1]["epoch"],
-                         best_at_cap=e==cap,sha256=digest(path)))
+                         best_at_cap=e==cap,sha256=report["sha256"]))
         traces.extend(dict(**tag,**r) for r in hist)
     if main:
         pd.DataFrame(main).to_csv(NUMERICAL/"lean_checkpoint_audit.csv",index=False)
@@ -222,6 +232,11 @@ def main():
     args=p.parse_args();datasets=args.datasets.split(",")
     for folder in (FIG,PUBLICATION/"tables",NUMERICAL):folder.mkdir(parents=True,exist_ok=True)
     expected=coverage(datasets,args.profile=="paper",args.first_split)
+    from nade_control import restore_probability_exports
+    if WORK.is_relative_to(OUTPUT):
+        for folder in (WORK / "round2_runs").glob("*/*/*"):
+            if folder.parts[-3] in datasets:
+                restore_probability_exports(folder)
     audit=verify(WORK/"round2_runs",set(datasets))
     if not all(audit[k] for k in ("cohorts","point_rows","ordinal_rows")):
         raise ValueError("No verified point and ordinal outputs")
@@ -243,6 +258,11 @@ def main():
                  for e in (".pdf",".png") if not (FIG/f"{n}{e}").is_file()]
         if missing:raise FileNotFoundError(f"Missing fresh publication figures: {missing}")
     lean_plots(datasets)
+    subprocess.run([sys.executable, str(ARTIFACT / "scripts/referee_exports.py"),
+                    "--datasets", args.datasets], check=True)
+    if full:
+        subprocess.run([sys.executable, str(ARTIFACT / "scripts/rebuild_referee_paper.py"),
+                        "--numerical", str(NUMERICAL), "--output", str(OUTPUT)], check=True)
     write(NUMERICAL/"analytical_checks.json",json.loads(subprocess.check_output(
         [sys.executable,str(ARTIFACT/"scripts/theory_checks.py")],text=True)))
     workbook()

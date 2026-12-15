@@ -10,6 +10,8 @@ def main():
     p.add_argument('--first-split',action='store_true')
     p.add_argument('--include-reconstruction',action='store_true',help='Include separately trained AutoRec and AEMC-NE in lean profile.')
     p.add_argument('--include-ordinal-controls',action='store_true',help='In lean profile, additionally train local independent autoregressive comparator.')
+    p.add_argument("--all-ordinal-treatments", action="store_true",
+                   help="Fit the two fixed-mean laws for all three point treatments.")
     q=p.parse_args();env=os.environ.copy()
     env['PYTHONPATH']=str(ROOT)+os.pathsep+env.get('PYTHONPATH','')
     for name in ['OPENBLAS_NUM_THREADS','OMP_NUM_THREADS','MKL_NUM_THREADS']:env[name]=str(q.threads)
@@ -20,6 +22,7 @@ def main():
         subprocess.run([sys.executable,str(ROOT/'tests/smoke.py')],cwd=ROOT,env=env,check=True);return
     datasets=['ml-100k','ml-1m','bookcrossing_case'] if q.dataset=='all' else [q.dataset]
     full=q.profile=='paper';include=full or q.include_reconstruction
+    ordinal_flags = ["--all-treatments"] if q.all_ordinal_treatments else []
     for ds in datasets:
         file=DATA/ds/('u.data' if ds=='ml-100k' else 'ratings.dat' if ds=='ml-1m' else 'ratings.tsv')
         if not file.exists():raise SystemExit(f'Missing {file.relative_to(ROOT)}. Run python download_data.py or prepare the exact data manually.')
@@ -37,7 +40,7 @@ def main():
             args=['--threads',q.threads,'--controls',','.join(controls)]
             if full and split==9101:args+=['--seedcheck']
             run('lean_round2.py',ds,split,*args)
-            run('round2_prob.py','--dataset',ds,'--split',split,'--phase','primary')
+            run('round2_prob.py','--dataset',ds,'--split',split,'--phase','primary',*ordinal_flags)
             if (full or q.include_ordinal_controls) and (ds!='ml-1m' or split in [9101,9102]):
                 run('nade_control.py',ds,split,'--threads',q.threads)
         if ds!='bookcrossing_case' and not q.first_split:
@@ -61,10 +64,10 @@ def main():
                     recover=str(WORK/'recovery'/f'{ds}_9101_refit_{k}')
                     run('run_fresh.py',ds,9101,'--phase','refit','--threads',q.threads,'--train-only','--methods',k,extra={'BHE_BASELINE_RECOVERY_DIR':recover})
             run('lean_round2.py',ds,9101,'--phase','refit','--threads',q.threads,'--controls',','.join(controls))
-            run('round2_prob.py','--dataset',ds,'--split',9101,'--phase','refit')
+            run('round2_prob.py','--dataset',ds,'--split',9101,'--phase','refit',*ordinal_flags)
             if full:
                 run('lean_round2.py',ds,9201,'--threads',q.threads,'--controls','anchor,full,mlp,boost,als')
-                run('round2_prob.py','--dataset',ds,'--split',9201,'--phase','primary')
+                run('round2_prob.py','--dataset',ds,'--split',9201,'--phase','primary',*ordinal_flags)
                 run('nade_control.py',ds,9101,'--wide','--threads',q.threads)
                 run('lean_inference_audit.py',ds,'--threads',2)
             if full:run('lean_seed_extension.py','--dataset',ds,'--threads',q.threads)

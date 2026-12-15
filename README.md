@@ -1,4 +1,4 @@
-# MBMF 10.0.10
+# MBMF 10.0.11
 
 Version 10.0.10 adds mechanism-specific training candidates for all eight methods. Primary and Refit retain paired validation roles and record training ridge, factor fits and risk routing. [راهنمای اجرای ۱۰.۰.۱۰](docs/RELEASE_10_0_10_FA.md)
 
@@ -17,4 +17,5 @@ python paper_v10.py --stage develop --output ./results_v110/aemc_1m --include-re
 
 ## BHE-CF paper experiments
 
-[Paper reproduction guide](docs/PAPER_REPRODUCTION_FA.md) and the supplemental study notebook `notebooks/V10_Paper_Reproduction_FA.ipynb`.
+[Complete paper and referee reproduction guide](docs/PAPER_REPRODUCTION_10_0_11_FA.md) and
+[study notebook](notebooks/V10_Paper_Reproduction_FA.ipynb).

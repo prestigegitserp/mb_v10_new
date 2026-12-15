@@ -9,6 +9,24 @@ import numpy as np,pandas as pd,torch
 from torch import nn
 from run_fresh import make_data,slices,scores,ROOT,WORK
 from lean_round2 import R2,save
+from review_metrics import interval_coverage
+
+
+def export_probabilities(folder, prefix, probabilities):
+    target = folder / (prefix + "_probabilities.npz")
+    temporary = folder / (prefix + "_probabilities.tmp.npz")
+    np.savez_compressed(temporary, **{r: p.cpu().numpy() for r, p in probabilities.items()})
+    temporary.replace(target)
+
+
+def restore_probability_exports(cohort):
+    """Recover compact NADE arrays from old checkpoints without fitting."""
+    for prefix in ("nade", "nade_wide"):
+        checkpoint = cohort / (prefix + ".pt")
+        target = cohort / (prefix + "_probabilities.npz")
+        if checkpoint.is_file() and not target.exists():
+            saved = torch.load(checkpoint, map_location="cpu", weights_only=True)
+            export_probabilities(cohort, prefix, saved["probabilities"])
 
 class FactoredNade(nn.Module):
     def __init__(self,d,L,rank=24,hid=128):
@@ -53,7 +71,9 @@ def train(ds,split,threads,wide=False):
     out=R2/ds/str(split)/'primary';out.mkdir(parents=True,exist_ok=True)
     prefix='nade_wide' if wide else 'nade'
     f=out/(prefix+'.pt')
-    if f.exists() and (out/(prefix+'_metrics.csv')).exists():return
+    if f.exists() and (out/(prefix+'_metrics.csv')).exists():
+        restore_probability_exports(out)
+        return
     start=time.perf_counter();d,ytest,_=make_data(ds,split,'primary');roles=slices(d)
     L=10 if ds=='bookcrossing_case' else 5
     torch.manual_seed(11);rng=np.random.default_rng(11911)
@@ -103,6 +123,7 @@ def train(ds,split,threads,wide=False):
     report={'fit_sec':time.perf_counter()-start,'parameters':sum(p.numel() for p in model.parameters()),'selection':scores(preds['val'],target)[0],
             'selection_NLL':best,'selected_epoch':be,'epoch_cap':cap,'history':hist,'config':{'rank':rank,'hidden':hid,'hybrid_ordinal_weight':weight,'lr':lr,'predictive_law':'normalized ordinal ranking likelihood' if wide else 'regular softmax','decoupled_weight_decay':.015,'batch_profiles':128,'orientation':'item','selection':'NLL'}}
     save({'pred':preds,'probabilities':probs,'report':report,'model':state},f);resume.unlink(missing_ok=True)
+    export_probabilities(out, prefix, probs)
     # All predictions have been frozen. Scoring below reads only the outer test labels.
     p=probs['test'].numpy().astype(float);levels=model.levels.double().numpy();p/=p.sum(1,keepdims=True)
     y=ytest.double().numpy();ind=np.rint((y-1)*(L-1)/4).astype(int);med=levels[(p.cumsum(1)>=.5).argmax(1)]
@@ -118,6 +139,7 @@ def train(ds,split,threads,wide=False):
     result=dict(dataset=ds,split=split,phase='primary',code='nade_wide' if wide else 'nade_local',NLL=nll,RPS=rps,normalized_RPS=rps/(L-1),ECE=ece/(len(y)*(L-1)),RMSE=np.sqrt(np.mean((mu-y)**2))*scale,
                 MAE=np.abs(mu-y).mean()*scale,median_MAE=np.abs(med-y).mean()*scale,median_RMSE=np.sqrt(np.mean((med-y)**2))*scale,fit_sec=report['fit_sec'],parameters=report['parameters'],
                 selected_epoch=be,epoch_cap=cap,test_pairs=len(y))
+    result.update(interval_coverage(p, levels, y))
     pd.DataFrame([result]).to_csv(out/(prefix+'_metrics.csv'),index=False);print('NADE COMPLETE',json.dumps(result),flush=True)
 if __name__=='__main__':
     a=argparse.ArgumentParser();a.add_argument('dataset');a.add_argument('split',type=int);a.add_argument('--threads',type=int,default=1);a.add_argument('--wide',action='store_true');q=a.parse_args()

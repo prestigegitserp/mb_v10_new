@@ -19,7 +19,7 @@ from paper_reproduction import collect_revision
 
 
 DATASETS = ("ml-100k", "ml-1m", "ml-10m", "jester", "bookcrossing", "synthetic")
-VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7', '10.0.8', '10.0.9', '10.0.10')
+VERSIONS = ('10.0.0', '10.0.3', '10.0.4', '10.0.5', '10.0.6', '10.0.7', '10.0.8', '10.0.9', '10.0.10', '10.0.11')
 RESULT_FILES = (
     "RUN_SETTINGS_*.json", "RUN_SETTINGS_*.md", "PAPER_TABLE.csv", "PAPER_TABLE.md",
     "PAPER_REFERENCE_*.csv", "final_*.csv", "final_*.json", "PAPER_OUTPUTS.md",
@@ -249,6 +249,9 @@ def main(argv=None):
     parser.add_argument("--tables-only", action="store_true", help="Copy data, logs and metadata only.")
     parser.add_argument("--paper-repro", type=Path, action="append", default=[])
     parser.add_argument("--paper-work", type=Path, help="Alternate revision_work for one report-only replay.")
+    parser.add_argument("--paper-history", type=Path, help="Historical-evidence directory to include in the archive.")
+    parser.add_argument("--paper-archive", choices=("summary", "replay", "resume"), default="summary",
+                        help="Replay adds audit pairs. Resume also adds training caches/checkpoints/recovery.")
     parser.add_argument("--include-paper-pairs", action="store_true", help="Include manuscript and legacy extension NPZ arrays.")
     parser.add_argument("--include-paper-checkpoints", action="store_true", help="Include final manuscript checkpoints.")
     parser.add_argument("--include-predictions", action="store_true", help="Include original locked final/refit NPZ archives.")
@@ -262,7 +265,7 @@ def main(argv=None):
         for version, flag in options.items():
             for folder in getattr(args, flag):
                 source = folder.expanduser().resolve()
-                if version == "v10.0.10" and collect_revision.is_study(source):
+                if version in ("v10.0.10", "v10.0.11") and collect_revision.is_study(source):
                     papers.add(source)
                 else:
                     for root, dataset in discover_runs(source):
@@ -273,10 +276,15 @@ def main(argv=None):
                 raise ValueError(f"No manuscript outputs at {folder}")
             papers.update(matches)
         paper_work = args.paper_work.expanduser().resolve() if args.paper_work else None
+        paper_history = args.paper_history.expanduser().resolve() if args.paper_history else None
         if paper_work and len(papers) != 1:
             raise ValueError("--paper-work requires exactly one paper result directory.")
+        if paper_history and (not paper_history.is_dir() or not papers):
+            raise ValueError("--paper-history requires an existing directory and at least one paper result.")
+        if args.paper_archive != "summary" and not papers:
+            raise ValueError("--paper-archive replay/resume requires a paper result directory.")
         output = args.output.expanduser().resolve()
-        sources = {root for _,root in studies} | papers | ({paper_work} if paper_work else set())
+        sources = {root for _,root in studies} | papers | {p for p in (paper_work, paper_history) if p}
         if any(output == root or root in output.parents for root in sources):
             raise ValueError("Choose a destination outside the selected run folders.")
     except (OSError, ValueError) as error:
@@ -292,7 +300,9 @@ def main(argv=None):
         target = new_directory(output / "paper_reproduction" / root.name)
         try:
             results.append(collect_revision.collect(root,paper_work or root/"revision_work",target,
-                tables_only=args.tables_only,pairs=args.include_paper_pairs,checkpoints=args.include_paper_checkpoints))
+                tables_only=args.tables_only,pairs=args.include_paper_pairs or args.paper_archive != "summary",
+                checkpoints=args.include_paper_checkpoints or args.paper_archive == "resume",
+                resume=args.paper_archive == "resume", history=paper_history))
         except OSError as error:
             parser.error(str(error))
     total = sum(result["bytes"] for result in results)

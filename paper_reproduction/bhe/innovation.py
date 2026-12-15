@@ -76,7 +76,8 @@ class SpectralInnovation(nn.Module):
             rows.append(dict(fold=fold, feature_fit_pairs=int((~query).sum()), anchor_fit_pairs=len(y), hold_pairs=int(query.sum()), raw_RMSE=float(base_error[query].square().mean().sqrt()), adjusted_RMSE=float(fit_error[query].square().mean().sqrt())))
         return dict(role='TRAIN', feature_names=self.anchor_names, coefficients=weights.tolist(), penalty=self.anchor_ridge, sample_count=len(y), raw_fit_RMSE=float(base_error.square().mean().sqrt()), adjusted_fit_RMSE=float(fit_error.square().mean().sqrt()), feature_fold_diagnostics=rows, diagnostic_scope='in-sample ridge fit on pair-held-out TRAIN features', validation_used=False)
 
-    def forward(self, means, evidence, history, users, items, *, width, midpoint, strength):
+    def components(self, evidence, history, users, items, *, width, midpoint, strength):
+        """Return the anchor and evidence correction before the neural update."""
         user, item, user_local, item_local = evidence[:, :4].unbind(-1)
         residual_views = evidence[:, 4:4 + self.extra] / width
         n_user, n_item = (history.user_counts[users], history.item_counts[items])
@@ -95,4 +96,10 @@ class SpectralInnovation(nn.Module):
             correction = correction + width * self.offset_strength * support * logits[:, -1].tanh()
         scale = width * 0.25
         eta = strength * torch.sigmoid(innovation - 0.4)
+        return anchor, correction, scale, eta
+
+    def forward(self, means, evidence, history, users, items, *, width, midpoint, strength):
+        anchor, correction, scale, eta = self.components(
+            evidence, history, users, items, width=width, midpoint=midpoint, strength=strength
+        )
         return (anchor + correction + eta * scale * torch.tanh((means - anchor) / scale), eta)
